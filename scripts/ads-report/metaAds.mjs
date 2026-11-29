@@ -85,3 +85,31 @@ export async function dailyAdInsights({token, accountId}, since, until) {
     profileVisits: Number(r.instagram_profile_visits) || 0,
   }))
 }
+
+// Weekly per-ad metrics split by one Meta breakdown, e.g. 'age,gender' or
+// 'publisher_platform,platform_position'. These are Meta's aggregate segments
+// (never individual people); conversions in them are partly modeled by Meta.
+// `since` should be a Monday so the 7-day buckets line up with Mon–Sun weeks.
+// Returns [{adId, weekStart, segment: {...breakdown fields}, spend, impressions,
+//           clicks, quoteStarts, platformLeads}].
+export async function weeklyAdBreakdown({token, accountId}, since, until, breakdowns) {
+  const rows = await graphGetAll(token, `${accountId}/insights`, {
+    level: 'ad',
+    time_increment: '7',
+    time_range: JSON.stringify({since, until}),
+    breakdowns,
+    fields: 'ad_id,spend,impressions,actions',
+    limit: '500',
+  })
+  const keys = breakdowns.split(',')
+  return rows.map((r) => ({
+    adId: r.ad_id,
+    weekStart: r.date_start,
+    segment: Object.fromEntries(keys.map((k) => [k, r[k] || 'unknown'])),
+    spend: Number(r.spend) || 0,
+    impressions: Number(r.impressions) || 0,
+    clicks: actionValue(r.actions, 'link_click'),
+    quoteStarts: actionValue(r.actions, 'initiate_checkout', 'offsite_conversion.fb_pixel_initiate_checkout'),
+    platformLeads: actionValue(r.actions, 'lead', 'offsite_conversion.fb_pixel_lead'),
+  }))
+}

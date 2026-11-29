@@ -19,6 +19,13 @@
 // and "likely" verdicts are credited ("possible" is not). Assisted leads are
 // kept separate from "Real leads" so direct attribution never changes.
 //
+// "Steady - Ad Audience" (Meta only) holds one row per week × ad × audience
+// segment: age & gender, and placement (Facebook Feed, Instagram Stories, …).
+// These are Meta's aggregate breakdowns, never individual people, and Meta
+// models part of the conversions in them. Each run refreshes the last 2 weeks
+// (--audience-weeks N, or --audience-since YYYY-MM-DD to backfill). Tiny
+// segments (under $0.25 spend with no clicks, quote starts or leads) are skipped.
+//
 // "Bio visits (exact)" counts Instagram bio-link visits (GA4, utm_content =
 // link_in_bio) whose first visit on that device was a click on the ad: a
 // deterministic link, never a guess. Skipped with a warning if GA4 credentials
@@ -35,9 +42,10 @@
 //   node scripts/ads-report/sync-notion.mjs            # dry run: print what would be written
 //   node scripts/ads-report/sync-notion.mjs --setup    # create/extend the Notion columns + Ad Weeks DB
 //   node scripts/ads-report/sync-notion.mjs --send     # write rows (also runs --setup)
+//   node scripts/ads-report/sync-notion.mjs --send --audience-since 2026-02-23   # backfill Ad Audience
 
 import {loadSharedEnv, getAdsCredentials, makeContext, gaqlSearch} from '../click-lookup/googleAds.mjs'
-import {getMetaCredentials, listAds, dailyAdInsights} from './metaAds.mjs'
+import {getMetaCredentials, listAds, dailyAdInsights, weeklyAdBreakdown} from './metaAds.mjs'
 import {ga4Missing, ga4Report, ga4Day, BIO_LINK_FILTER, isMetaPaid, resolveMetaAd} from './ga4.mjs'
 
 loadSharedEnv()
@@ -46,6 +54,7 @@ const NOTION_VERSION = '2022-06-28'
 const ADS_DB_ID = process.env.NOTION_ADS_DB_ID?.trim() || '0e854587-4b1c-4df6-ae01-821521fb4ab9'
 const LEADS_DB_ID = process.env.NOTION_DATABASE_ID?.trim() || '3f101274-8342-804a-b00a-d041a2867b1b'
 const WEEKS_DB_TITLE = 'Steady - Ad Weeks'
+const AUDIENCE_DB_TITLE = 'Steady - Ad Audience'
 const TIMEZONE = 'America/Los_Angeles'
 
 // Earliest dates to pull. Meta's first ads ran Feb 24 2026; Google's first
@@ -119,11 +128,11 @@ async function notion(method, path, body) {
   throw new Error(`Notion ${method} ${path}: rate limited`)
 }
 
-async function queryAll(databaseId) {
+async function queryAll(databaseId, filter) {
   const out = []
   let cursor
   do {
-    const page = await notion('POST', `databases/${databaseId}/query`, {page_size: 100, start_cursor: cursor})
+    const page = await notion('POST', `databases/${databaseId}/query`, {page_size: 100, start_cursor: cursor, filter})
     out.push(...page.results)
     cursor = page.has_more ? page.next_cursor : undefined
   } while (cursor)
@@ -199,8 +208,52 @@ const weekColumns = () => ({
   'Last synced': {date: {}},
 })
 
+const audienceColumns = () => ({
+  Name: {title: {}},
+  Week: {date: {}},
+  Ad: {relation: {database_id: ADS_DB_ID, type: 'single_property', single_property: {}}},
+  'Ad name': {rich_text: {}},
+  'Ad set': {rich_text: {}},
+  Breakdown: {select: options('Age & gender', 'Placement')},
+  Segment: {rich_text: {}},
+  Age: {select: options('18-24', '25-34', '35-44', '45-54', '55-64', '65+', 'unknown')},
+  Gender: {select: options('Men', 'Women', 'unknown')},
+  'App': {select: options('Facebook', 'Instagram', 'Messenger', 'Audience Network', 'Threads')},
+  Placement: {select: {}},
+  Spend: money,
+  Impressions: count,
+  Clicks: count,
+  'Quote starts': count,
+  'Platform leads': count,
+  'Cost per quote start': money,
+  'Last synced': {date: {}},
+})
+
+// Find a database by exact title (adding any missing columns), or create it in
+// the same page as Steady - Ads. Returns its id.
+async function findOrCreateDb(dbTitle, columns, parentPageId) {
+  const found = await notion('POST', 'search', {query: dbTitle, filter: {property: 'object', value: 'database'}})
+  const existing = found.results.find((d) => d.title?.map((t) => t.plain_text).join('') === dbTitle)
+  if (existing) {
+    const missing = Object.fromEntries(Object.entries(columns).filter(([k]) => !existing.properties?.[k]))
+    if (Object.keys(missing).length) {
+      await notion('PATCH', `databases/${existing.id}`, {properties: missing})
+      console.log(`${dbTitle}: added ${Object.keys(missing).length} columns`)
+    }
+    return existing.id
+  }
+  if (!parentPageId) fail(`Steady - Ads is not inside a page; create "${dbTitle}" by hand.`)
+  const created = await notion('POST', 'databases', {
+    parent: {type: 'page_id', page_id: parentPageId},
+    title: [{text: {content: dbTitle}}],
+    properties: columns,
+  })
+  console.log(`Created ${dbTitle} (${created.id})`)
+  return created.id
+}
+
 // Add any missing columns to Steady - Ads and find (or create) Steady - Ad Weeks
-// next to it. Returns the Ad Weeks database id.
+// and Steady - Ad Audience next to it. Returns {weeksId, audienceId}.
 // Column on the leads DB naming the ad that assisted a non-ad lead:
 //   "<Meta ad name> (exact: …)" or "<Meta ad name> (likely: …)"
 const ASSIST_COLUMN = 'Assisted by ad'
@@ -218,25 +271,62 @@ async function setupNotion() {
     console.log(`Steady - Ads: added ${Object.keys(missing).length} columns`)
   }
 
-  const found = await notion('POST', 'search', {query: WEEKS_DB_TITLE, filter: {property: 'object', value: 'database'}})
-  const existing = found.results.find((d) => d.title?.map((t) => t.plain_text).join('') === WEEKS_DB_TITLE)
-  if (existing) {
-    const weekMissing = Object.fromEntries(Object.entries(weekColumns()).filter(([k]) => !existing.properties?.[k]))
-    if (Object.keys(weekMissing).length) {
-      await notion('PATCH', `databases/${existing.id}`, {properties: weekMissing})
-      console.log(`${WEEKS_DB_TITLE}: added ${Object.keys(weekMissing).length} columns`)
-    }
-    return existing.id
-  }
+  const parentPageId = adsDb.parent?.type === 'page_id' ? adsDb.parent.page_id : null
+  const weeksId = await findOrCreateDb(WEEKS_DB_TITLE, weekColumns(), parentPageId)
+  const audienceId = await findOrCreateDb(AUDIENCE_DB_TITLE, audienceColumns(), parentPageId)
+  return {weeksId, audienceId}
+}
 
-  if (adsDb.parent?.type !== 'page_id') fail('Steady - Ads is not inside a page; create "Steady - Ad Weeks" by hand.')
-  const created = await notion('POST', 'databases', {
-    parent: {type: 'page_id', page_id: adsDb.parent.page_id},
-    title: [{text: {content: WEEKS_DB_TITLE}}],
-    properties: weekColumns(),
-  })
-  console.log(`Created ${WEEKS_DB_TITLE} (${created.id})`)
-  return created.id
+// ---------- audience breakdowns (Meta) ----------
+
+const APP_NAMES = {facebook: 'Facebook', instagram: 'Instagram', messenger: 'Messenger', audience_network: 'Audience Network', threads: 'Threads'}
+const POSITION_NAMES = {
+  feed: 'Feed',
+  stream: 'Feed',
+  facebook_reels: 'Reels',
+  instagram_reels: 'Reels',
+  reels: 'Reels',
+  facebook_reels_overlay: 'Reels overlay',
+  story: 'Stories',
+  facebook_stories: 'Stories',
+  instagram_stories: 'Stories',
+  messenger_stories: 'Stories',
+  marketplace: 'Marketplace',
+  instream_video: 'In-stream video',
+  search: 'Search results',
+  ig_search: 'Search results',
+  facebook_notification: 'Notifications',
+  facebook_profile_feed: 'Profile feed',
+  instagram_profile_feed: 'Profile feed',
+  profile_feed: 'Profile feed',
+  explore: 'Explore',
+  explore_home: 'Explore home',
+  instagram_explore_grid_home: 'Explore home',
+  right_hand_column: 'Right column',
+  video_feeds: 'Video feeds',
+}
+const positionName = (p) =>
+  POSITION_NAMES[p] || String(p).replace(/^(facebook|instagram|messenger)_/, '').replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
+const GENDER_NAMES = {male: 'Men', female: 'Women'}
+
+// Pull both breakdowns and turn them into labelled segment rows.
+async function loadAudience(creds, since, until) {
+  const [ageGender, placement] = await Promise.all([
+    weeklyAdBreakdown(creds, since, until, 'age,gender'),
+    weeklyAdBreakdown(creds, since, until, 'publisher_platform,platform_position'),
+  ])
+  const out = []
+  for (const r of ageGender) {
+    const gender = GENDER_NAMES[r.segment.gender] || 'unknown'
+    const age = r.segment.age || 'unknown'
+    out.push({...r, breakdown: 'Age & gender', label: `${gender} ${age}`, age, gender})
+  }
+  for (const r of placement) {
+    const app = APP_NAMES[r.segment.publisher_platform] || r.segment.publisher_platform
+    const pos = positionName(r.segment.platform_position)
+    out.push({...r, breakdown: 'Placement', label: `${app} ${pos}`, app, placement: pos})
+  }
+  return out.filter((r) => r.impressions > 0 && (r.spend >= 0.25 || r.clicks || r.quoteStarts || r.platformLeads))
 }
 
 // ---------- ad platforms ----------
@@ -543,8 +633,8 @@ async function main() {
   if (!google.ok) fail(`Missing ${google.missing.join(', ')} (scripts/meta-capi/.env.local).`)
 
   if (args.setup && !send) {
-    const weeksId = await setupNotion()
-    console.log(`Setup done. Ad Weeks DB: ${weeksId}`)
+    const {weeksId, audienceId} = await setupNotion()
+    console.log(`Setup done. Ad Weeks DB: ${weeksId}  Ad Audience DB: ${audienceId}`)
     return
   }
 
@@ -649,13 +739,36 @@ async function main() {
     }
   }
 
+  // ---- audience breakdowns (Meta) ----
+  const audienceWeeks = Math.max(1, Number(args['audience-weeks']) || 2)
+  const audienceSince = weekStart(
+    typeof args['audience-since'] === 'string' ? args['audience-since'] : addDays(weekStart(today), -7 * (audienceWeeks - 1)),
+  )
+  const metaAdByKey = new Map(ads.filter((a) => a.platform === 'Meta').map((a) => [a.key, a]))
+  const audience = (await loadAudience(meta.creds, audienceSince, today)).filter((r) => metaAdByKey.has(`meta:${r.adId}`))
+  console.log(`\nAd Audience (Meta, weeks from ${audienceSince}): ${audience.length} segment rows`)
+  const latestWeek = audience.reduce((mx, r) => (r.weekStart > mx ? r.weekStart : mx), '')
+  for (const b of ['Age & gender', 'Placement']) {
+    const agg = new Map()
+    for (const r of audience.filter((x) => x.weekStart === latestWeek && x.breakdown === b)) {
+      const t = agg.get(r.label) || {spend: 0, clicks: 0, qs: 0, leads: 0}
+      t.spend += r.spend
+      t.clicks += r.clicks
+      t.qs += r.quoteStarts
+      t.leads += r.platformLeads
+      agg.set(r.label, t)
+    }
+    const top = [...agg].sort((a, c) => c[1].spend - a[1].spend).slice(0, 5)
+    console.log(`  week ${latestWeek} · ${b}: ` + top.map(([k, t]) => `${k} $${t.spend.toFixed(0)}/${t.qs}qs`).join(', '))
+  }
+
   if (!send) {
     console.log('\nDry run — nothing written. Re-run with --send to update Notion.')
     return
   }
 
   // ---- write ----
-  const weeksDbId = await setupNotion()
+  const {weeksId: weeksDbId, audienceId} = await setupNotion()
   const syncedOn = date(today)
 
   const existingAds = new Map()
@@ -732,6 +845,48 @@ async function main() {
     }
   }
   console.log(`${WEEKS_DB_TITLE}: ${created} created, ${updated} updated`)
+
+  // Ad Audience: upsert by Name, only within the refreshed weeks.
+  const existingAudience = new Map()
+  for (const p of await queryAll(audienceId, {property: 'Week', date: {on_or_after: audienceSince}})) {
+    existingAudience.set(plainText(p.properties.Name), p.id)
+  }
+  created = 0
+  updated = 0
+  for (const r of audience) {
+    const ad = metaAdByKey.get(`meta:${r.adId}`)
+    const name = `${r.weekStart} · ${ad.name} · ${r.label}`
+    const properties = {
+      Name: title(name),
+      Week: date(r.weekStart, addDays(r.weekStart, 6)),
+      Ad: relation(pageIdByKey.has(ad.key) ? [pageIdByKey.get(ad.key)] : []),
+      'Ad name': text(ad.name),
+      'Ad set': text(ad.adGroup),
+      Breakdown: select(r.breakdown),
+      Segment: text(r.label),
+      Age: select(r.age || null),
+      Gender: select(r.gender || null),
+      App: select(r.app || null),
+      Placement: select(r.placement || null),
+      Spend: num(r.spend),
+      Impressions: num(r.impressions),
+      Clicks: num(r.clicks),
+      'Quote starts': num(r.quoteStarts),
+      'Platform leads': num(r.platformLeads),
+      'Cost per quote start': num(r.quoteStarts ? r.spend / r.quoteStarts : null),
+      'Last synced': syncedOn,
+    }
+    const existingId = existingAudience.get(name)
+    if (existingId) {
+      await notion('PATCH', `pages/${existingId}`, {properties})
+      updated++
+    } else {
+      await notion('POST', 'pages', {parent: {database_id: audienceId}, properties})
+      created++
+    }
+    await sleep(350)
+  }
+  console.log(`${AUDIENCE_DB_TITLE}: ${created} created, ${updated} updated`)
 }
 
 main().catch((err) => fail(err.message))

@@ -1,11 +1,12 @@
 # Ads report → Notion
 
-`sync-notion.mjs` pulls Meta and Google ad performance and writes it to two Notion databases:
+`sync-notion.mjs` pulls Meta and Google ad performance and writes it to three Notion databases:
 
 | Database | One row per | What's in it |
 |---|---|---|
 | **Steady - Ads** | ad (Google: Search ad or PMax asset group) | Platform, campaign, ad set/group, status, launch and last-active dates, and lifetime totals: spend, impressions, clicks, quote starts, platform leads, real leads, spam taps, cost per real lead, jobs won, revenue. Also the linked Notion leads. |
 | **Steady - Ad Weeks** | week (Mon–Sun) × platform (Meta / Google / All) | The same totals for that week, plus the week's best ad. |
+| **Steady - Ad Audience** | week × Meta ad × audience segment | Who each ad reached: spend, impressions, clicks, quote starts, platform leads and cost per quote start, split by **age & gender** and by **placement** (e.g. Facebook Feed, Instagram Stories). Linked to the ad. |
 
 The ad platforms are read-only. "Real leads", jobs won and revenue come from the **Steady - Offline Conversions** database, not from Meta or Google. That way bots and vendor pitches don't count as leads.
 
@@ -46,6 +47,15 @@ node scripts/ads-report/bio-assist.mjs --date 2026-11-24
 node scripts/ads-report/bio-assist.mjs --since 2026-11-01 --until 2026-11-27
 ```
 
+## Audience breakdowns (Steady - Ad Audience)
+
+Meta's own breakdowns per ad, per week: `age,gender` and `publisher_platform,platform_position` (Meta doesn't allow both in one breakdown). They're **aggregates, never individual people**, so they can't be joined to a single Notion lead; the link to a lead is always through the ad. Age and gender come from profiles, and Meta models part of the conversions in each segment, so small numbers are noisy. Read quote starts as the main signal until leads build up.
+
+- Each run refreshes the **last 2 weeks** (Meta keeps adjusting recent numbers). `--audience-weeks N` changes that; `--audience-since YYYY-MM-DD` backfills from a date (the full history from 2026-02-23 is ~1,700 rows and takes ~12 minutes).
+- Segments under $0.25 spend with no clicks, quote starts or leads are skipped.
+- Rows are upserted by Name (`<week> · <ad> · <segment>`), so re-runs never duplicate.
+- Google isn't included yet (its age/gender reports are mostly "unknown" for Search).
+
 ## Columns
 
 The script overwrites its own columns on every run. It never changes **Creative**, **Verdict** or **Notes** after creating a row (new ads start with Verdict = *Testing*). Fill those in yourself.
@@ -56,8 +66,9 @@ The script overwrites its own columns on every run. It never changes **Creative*
 
 ```bash
 node scripts/ads-report/sync-notion.mjs            # dry run: print totals, write nothing
-node scripts/ads-report/sync-notion.mjs --setup    # add missing columns + create Steady - Ad Weeks
+node scripts/ads-report/sync-notion.mjs --setup    # add missing columns + create Steady - Ad Weeks / Ad Audience
 node scripts/ads-report/sync-notion.mjs --send     # write (runs --setup first)
+node scripts/ads-report/sync-notion.mjs --send --audience-since 2026-02-23   # one-time Ad Audience backfill
 ```
 
 Each run rewrites full history: Meta from 2026-02-23 and Google from 2026-06-22, the first campaign launch. Override with `ADS_META_SINCE` / `ADS_GOOGLE_SINCE`.
