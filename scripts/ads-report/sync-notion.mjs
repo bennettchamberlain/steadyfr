@@ -106,26 +106,40 @@ function weekStart(ymd) {
 
 // ---------- Notion ----------
 
+// Retries rate limits (429), Notion server errors (5xx / 409 conflict) and network
+// drops ("fetch failed") with backoff — one blip used to kill a ~450-write run.
 async function notion(method, path, body) {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const res = await fetch(`https://api.notion.com/v1/${path}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${process.env.NOTION_TOKEN}`,
-        'Notion-Version': NOTION_VERSION,
-        'Content-Type': 'application/json',
-      },
-      body: body ? JSON.stringify(body) : undefined,
-    })
-    if (res.status === 429) {
-      await sleep(1000 * (attempt + 1))
+  const MAX = 6
+  for (let attempt = 1; attempt <= MAX; attempt++) {
+    let res
+    try {
+      res = await fetch(`https://api.notion.com/v1/${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${process.env.NOTION_TOKEN}`,
+          'Notion-Version': NOTION_VERSION,
+          'Content-Type': 'application/json',
+        },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(30000),
+      })
+    } catch (err) {
+      const why = err.cause?.code || err.cause?.message || err.name || err.message
+      if (attempt === MAX) throw new Error(`Notion ${method} ${path}: ${err.message} (${why}) after ${MAX} tries`)
+      console.log(`  Notion ${method} ${path}: ${err.message} (${why}); retry ${attempt}/${MAX - 1}`)
+      await sleep(2000 * attempt)
+      continue
+    }
+    if (res.status === 429 || res.status === 409 || res.status >= 500) {
+      if (attempt === MAX) throw new Error(`Notion ${method} ${path} failed (${res.status}) after ${MAX} tries`)
+      const wait = Number(res.headers.get('retry-after')) * 1000 || 2000 * attempt
+      await sleep(wait)
       continue
     }
     const data = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(`Notion ${method} ${path} failed (${res.status}): ${data.message || ''}`)
     return data
   }
-  throw new Error(`Notion ${method} ${path}: rate limited`)
 }
 
 async function queryAll(databaseId, filter) {
