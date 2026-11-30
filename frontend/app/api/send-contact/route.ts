@@ -133,24 +133,12 @@ export async function POST(request: NextRequest) {
     add('Infill', data.infill)
   }
   add('Notes', data.additional)
-  const adClickId = [
-    data.gclid && `gclid=${data.gclid}`,
-    data.gbraid && `gbraid=${data.gbraid}`,
-    data.wbraid && `wbraid=${data.wbraid}`,
-    data.fbclid && `fbclid=${data.fbclid}`,
-  ]
-    .filter(Boolean)
-    .join(' ')
-  add('Ad click', adClickId)
-  const sourceCampaign = [
-    [data.utm?.source, data.utm?.medium].filter(Boolean).join(' / '),
-    data.utm?.campaign,
-    data.utm?.term && `term: ${data.utm.term}`,
-    data.utm?.content && `ad: ${data.utm.content}`,
-  ]
-    .filter(Boolean)
-    .join(' · ')
-  add('Source / campaign', sourceCampaign)
+  // NOTE: ad-click IDs (gclid/fbclid) and UTM source/campaign are deliberately
+  // NOT added here. This email goes TO the customer (with help@ bcc'd), and the
+  // "What you sent us" table should only echo what they actually entered —
+  // showing someone their own gclid or the ad keyword that matched is confusing
+  // and looks like surveillance. Attribution is still recorded on the Notion lead
+  // (createWebsiteLead below receives data.gclid / data.utm directly).
 
   const rowsHtml = rows
     .map(
