@@ -15,14 +15,50 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     query: sitemapData,
   })
 
-  // Hand-built static routes.
+  // Hand-built static routes. lastModified is set BY HAND to the date the page's
+  // visible content last changed — not the deploy time, which made every deploy
+  // claim every page changed and taught crawlers to ignore our dates.
+  // Update the matching date when a page's content changes (see
+  // marketing/protocols/content-seo.md → "Sitemap dates").
+  const STATIC_LAST_MODIFIED = {
+    home: '2026-10-12',
+    services: '2026-10-16', // last article added to the hub
+    gallery: '2026-12-04', // last gallery project added, removed or edited
+    contact: '2026-11-25',
+    privacy: '2026-11-28', // match LAST_UPDATED in app/privacy/page.tsx
+  }
   const now = new Date()
   const routes: MetadataRoute.Sitemap = [
-    {url: `${BASE_URL}/`, lastModified: now, priority: 1, changeFrequency: 'monthly'},
-    {url: `${BASE_URL}/services`, lastModified: now, priority: 0.8, changeFrequency: 'monthly'},
-    {url: `${BASE_URL}/gallery`, lastModified: now, priority: 0.8, changeFrequency: 'weekly'},
-    {url: `${BASE_URL}/contact`, lastModified: now, priority: 0.8, changeFrequency: 'yearly'},
-    {url: `${BASE_URL}/privacy`, lastModified: now, priority: 0.3, changeFrequency: 'yearly'},
+    {
+      url: `${BASE_URL}/`,
+      lastModified: STATIC_LAST_MODIFIED.home,
+      priority: 1,
+      changeFrequency: 'monthly',
+    },
+    {
+      url: `${BASE_URL}/services`,
+      lastModified: STATIC_LAST_MODIFIED.services,
+      priority: 0.8,
+      changeFrequency: 'monthly',
+    },
+    {
+      url: `${BASE_URL}/gallery`,
+      lastModified: STATIC_LAST_MODIFIED.gallery,
+      priority: 0.8,
+      changeFrequency: 'weekly',
+    },
+    {
+      url: `${BASE_URL}/contact`,
+      lastModified: STATIC_LAST_MODIFIED.contact,
+      priority: 0.8,
+      changeFrequency: 'yearly',
+    },
+    {
+      url: `${BASE_URL}/privacy`,
+      lastModified: STATIC_LAST_MODIFIED.privacy,
+      priority: 0.3,
+      changeFrequency: 'yearly',
+    },
   ]
 
   // Sanity-managed pages and blog posts.
