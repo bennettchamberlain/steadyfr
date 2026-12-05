@@ -12,16 +12,15 @@ export const metadata = {
   description:
     'Get a quote in a minute and a railing in a week. The shortest lead time in the San Francisco Bay Area. Quality railing installations including stair railings, deck rails, guardrails, and custom metalwork. Serving San Francisco, Oakland, San Jose, Berkeley, and Palo Alto.',
   keywords: [
-    'fence installation San Francisco',
-    'railing installation Bay Area',
+    'custom railing fabrication San Francisco',
+    'cable railing Bay Area',
     'stair railings San Francisco',
-    'deck rails Oakland',
+    'deck railings Oakland',
     'guardrails San Jose',
     'custom metalwork Berkeley',
     'metal fabrication Palo Alto',
     'residential railings Bay Area',
     'commercial railings San Francisco',
-    'fence repair California',
   ],
   openGraph: {
     title: 'Steady Fence & Railing | San Francisco Bay Area',

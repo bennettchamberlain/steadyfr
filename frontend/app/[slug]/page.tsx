@@ -5,7 +5,7 @@ import PageBuilderPage from '@/app/components/PageBuilder'
 import {sanityFetch} from '@/sanity/lib/live'
 import {getPageQuery, pagesSlugs} from '@/sanity/lib/queries'
 import {GetPageQueryResult} from '@/sanity.types'
-import {PageOnboarding} from '@/app/components/Onboarding'
+import {notFound} from 'next/navigation'
 
 type Props = {
   params: Promise<{slug: string}>
@@ -49,12 +49,10 @@ export default async function Page(props: Props) {
   const params = await props.params
   const [{data: page}] = await Promise.all([sanityFetch({query: getPageQuery, params})])
 
+  // Unknown slugs must return a real 404. Rendering a placeholder here made every
+  // made-up URL (/careers, /anything) return 200 and get indexed as a thin page.
   if (!page?._id) {
-    return (
-      <div className="py-40">
-        <PageOnboarding />
-      </div>
-    )
+    notFound()
   }
 
   return (
