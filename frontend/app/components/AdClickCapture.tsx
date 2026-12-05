@@ -1,7 +1,7 @@
 'use client'
 
 import {useEffect} from 'react'
-import {captureAdClickIds} from '@/lib/adClickIds'
+import {captureAdClickIds, captureTouch} from '@/lib/adClickIds'
 
 /**
  * Invisible component that persists any Google Ads click id (gclid/gbraid/wbraid)
@@ -11,6 +11,7 @@ import {captureAdClickIds} from '@/lib/adClickIds'
 export default function AdClickCapture() {
   useEffect(() => {
     captureAdClickIds()
+    captureTouch()
   }, [])
 
   return null

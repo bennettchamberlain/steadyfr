@@ -17,7 +17,7 @@ import {PDF_CONFIG} from '../utils/pdfConstants'
 import {trackMetaEvent} from '@/app/components/MetaPixel'
 import {trackGAEvent, trackGoogleAdsConversion, QUOTE_CONVERSION_SEND_TO} from '@/app/components/GoogleAnalytics'
 import FormConsentNotice from '@/app/components/FormConsentNotice'
-import {getAdClickIds} from '@/lib/adClickIds'
+import {getAdClickIds, getTouchAttribution} from '@/lib/adClickIds'
 
 interface QuoteSummaryProps {
   style: RailStyle
@@ -252,6 +252,7 @@ export function QuoteSummary({
         diagramImage: diagramImage || '',
         metaEventId,
         ...getAdClickIds(), // gclid / gbraid / wbraid for offline conversion tracking
+        ...getTouchAttribution(), // first-touch vs last-touch channel
       }
 
       console.log('[QuoteSummary] Sending email request to /api/send-quote-email...', {

@@ -8,7 +8,7 @@ import {
 } from '@/app/components/GoogleAnalytics'
 import {trackMetaEvent} from '@/app/components/MetaPixel'
 import FormConsentNotice from '@/app/components/FormConsentNotice'
-import {getAdClickIds} from '@/lib/adClickIds'
+import {getAdClickIds, getTouchAttribution} from '@/lib/adClickIds'
 
 // ---- pure helpers -------------------------------------------------------
 const emailOk = (v: string) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)
@@ -284,6 +284,7 @@ export default function ContactForm() {
       additional: s.additional, files,
       metaEventId,
       ...getAdClickIds(), // gclid / gbraid / wbraid for offline conversion tracking
+      ...getTouchAttribution(), // first-touch vs last-touch channel
     }
     try {
       const res = await fetch('/api/send-contact', {

@@ -45,6 +45,10 @@ export type WebsiteLead = {
   userAgent?: string
   /** Campaign tags (utm_*) → "Source / Campaign" column (falls back to Notes). */
   utm?: LeadUtm
+  /** How they FIRST found us (first-touch channel) → "First touch" column (falls back to Notes). */
+  firstTouch?: string
+  /** What brought them back to convert (last-touch channel) → "Last touch" column (falls back to Notes). */
+  lastTouch?: string
   /** How the lead reached us → "Form" column. Source is derived from the ad tags. */
   form: LeadForm
   /**
@@ -249,6 +253,8 @@ function applyAttribution(
     ip?: string
     userAgent?: string
     utm?: LeadUtm
+    firstTouch?: string
+    lastTouch?: string
   },
 ): void {
   const adClickIds = [
@@ -284,6 +290,16 @@ function applyAttribution(
   if (sourceCampaign) {
     properties['Source / Campaign'] = richText(sourceCampaign)
     optionalColumns.push({name: 'Source / Campaign', fallbackNote: `Source / Campaign: ${sourceCampaign}`})
+  }
+  const firstTouch = a.firstTouch?.trim()
+  if (firstTouch) {
+    properties['First touch'] = richText(firstTouch)
+    optionalColumns.push({name: 'First touch', fallbackNote: `First touch: ${firstTouch}`})
+  }
+  const lastTouch = a.lastTouch?.trim()
+  if (lastTouch) {
+    properties['Last touch'] = richText(lastTouch)
+    optionalColumns.push({name: 'Last touch', fallbackNote: `Last touch: ${lastTouch}`})
   }
 }
 
