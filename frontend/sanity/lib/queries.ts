@@ -65,6 +65,17 @@ export const sitemapData = defineQuery(`
   }
 `)
 
+// Gallery project pages for sitemap.xml. Projects have no stored slug; the
+// sitemap derives it with projectSlug() — the same function the grid links and
+// the /gallery/[slug] route use.
+export const gallerySitemapData = defineQuery(`
+  *[_type == "galleryProject"] | order(featured desc, order asc, projectName asc) {
+    _id,
+    projectName,
+    _updatedAt,
+  }
+`)
+
 export const allPostsQuery = defineQuery(`
   *[_type == "post" && defined(slug.current)] | order(date desc, _updatedAt desc) {
     ${postFields}

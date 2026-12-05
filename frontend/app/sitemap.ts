@@ -1,6 +1,7 @@
 import {MetadataRoute} from 'next'
 import {sanityFetch} from '@/sanity/lib/live'
-import {sitemapData} from '@/sanity/lib/queries'
+import {gallerySitemapData, sitemapData} from '@/sanity/lib/queries'
+import {projectSlug} from '@/app/gallery/slugify'
 
 /**
  * Builds sitemap.xml. URLs are absolute and pinned to the canonical production
@@ -11,9 +12,10 @@ import {sitemapData} from '@/sanity/lib/queries'
 const BASE_URL = 'https://www.steadyfnr.com'
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const allPostsAndPages = await sanityFetch({
-    query: sitemapData,
-  })
+  const [allPostsAndPages, galleryProjects] = await Promise.all([
+    sanityFetch({query: sitemapData}),
+    sanityFetch({query: gallerySitemapData, perspective: 'published', stega: false}),
+  ])
 
   // Hand-built static routes. lastModified is set BY HAND to the date the page's
   // visible content last changed — not the deploy time, which made every deploy
@@ -83,6 +85,22 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
           break
       }
     }
+  }
+
+  // Gallery project pages (/gallery/<slug>). lastModified comes from Sanity, so
+  // editing a project updates its date automatically. Duplicate slugs are skipped,
+  // matching generateStaticParams in app/gallery/[slug]/page.tsx.
+  const seenGallerySlugs = new Set<string>()
+  for (const project of galleryProjects?.data || []) {
+    const slug = projectSlug(project.projectName, project._id)
+    if (!slug || seenGallerySlugs.has(slug)) continue
+    seenGallerySlugs.add(slug)
+    routes.push({
+      url: `${BASE_URL}/gallery/${slug}`,
+      lastModified: project._updatedAt || now,
+      priority: 0.6,
+      changeFrequency: 'yearly',
+    })
   }
 
   return routes
