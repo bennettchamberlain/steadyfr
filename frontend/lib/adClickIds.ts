@@ -112,3 +112,130 @@ export function getAdClickIds(): AdClickIds {
     return {}
   }
 }
+
+// ---------------------------------------------------------------------------
+// First-touch / last-touch channel attribution
+// ---------------------------------------------------------------------------
+//
+// The click ids above answer "which ad click converted." These answer the
+// broader journey question: how a visitor FIRST found us (first touch) vs. what
+// brought them back to convert (last touch) — including organic, referral and
+// direct, which carry no click id. We keep a short channel label for the first
+// touch (for the life of the browser) and the latest touch (overwritten each
+// real visit). Internal page-to-page navigation is not counted as a new touch.
+
+const FIRST_TOUCH_KEY = 'steady_first_touch'
+const LAST_TOUCH_KEY = 'steady_last_touch'
+
+export type TouchAttribution = {
+  firstTouch?: string
+  lastTouch?: string
+}
+
+type StoredTouch = {label: string; at: string}
+
+/** Classify the current landing into a channel label, or null for internal navigation. */
+function classifyCurrentTouch(): string | null {
+  if (typeof window === 'undefined') return null
+  let params: URLSearchParams
+  try {
+    params = new URLSearchParams(window.location.search)
+  } catch {
+    return null
+  }
+  const gclid = params.get('gclid') || params.get('gbraid') || params.get('wbraid')
+  const fbclid = params.get('fbclid')
+  const utmSource = params.get('utm_source')?.trim()
+  const utmMedium = params.get('utm_medium')?.trim()
+  const utmCampaign = params.get('utm_campaign')?.trim()
+
+  let refHost = ''
+  try {
+    const ref = document.referrer || ''
+    refHost = ref ? new URL(ref).hostname.replace(/^www\./, '') : ''
+  } catch {
+    refHost = ''
+  }
+  const selfHost = window.location.hostname.replace(/^www\./, '')
+
+  const hasCampaign = !!(gclid || fbclid || utmSource)
+  // Same-site navigation with no campaign tags isn't a new touch.
+  if (!hasCampaign && refHost && refHost === selfHost) return null
+
+  let source = ''
+  let medium = ''
+  if (gclid) {
+    source = 'google'
+    medium = 'cpc'
+  } else if (fbclid) {
+    source = 'meta'
+    medium = 'paid'
+  } else if (utmSource) {
+    source = utmSource.toLowerCase()
+    medium = (utmMedium || 'referral').toLowerCase()
+  } else if (refHost && refHost !== selfHost) {
+    if (/(^|\.)google\./.test(refHost)) {
+      source = 'google'
+      medium = 'organic'
+    } else if (/(^|\.)bing\./.test(refHost)) {
+      source = 'bing'
+      medium = 'organic'
+    } else if (/(^|\.)(facebook|instagram|fb)\./.test(refHost)) {
+      source = 'meta'
+      medium = 'organic social'
+    } else if (/(^|\.)linkedin\./.test(refHost)) {
+      source = 'linkedin'
+      medium = 'social'
+    } else if (/(^|\.)(duckduckgo|yahoo|ecosia)\./.test(refHost)) {
+      source = refHost.split('.')[0]
+      medium = 'organic'
+    } else {
+      source = refHost
+      medium = 'referral'
+    }
+  } else {
+    return 'direct'
+  }
+  return utmCampaign ? `${source} / ${medium} · ${utmCampaign}` : `${source} / ${medium}`
+}
+
+/**
+ * Record the current landing as a touch: set the first touch once (kept), and
+ * overwrite the last touch. Safe to call on every page load; a no-op for internal
+ * navigation or when storage is unavailable.
+ */
+export function captureTouch(): void {
+  if (typeof window === 'undefined') return
+  const label = classifyCurrentTouch()
+  if (!label) return
+  const now = new Date().toISOString()
+  try {
+    if (!window.localStorage.getItem(FIRST_TOUCH_KEY)) {
+      window.localStorage.setItem(FIRST_TOUCH_KEY, JSON.stringify({label, at: now} satisfies StoredTouch))
+    }
+    window.localStorage.setItem(LAST_TOUCH_KEY, JSON.stringify({label, at: now} satisfies StoredTouch))
+  } catch {
+    // Storage blocked — online attribution still works.
+  }
+}
+
+/** First- and last-touch channel labels for attaching to a lead on submit. */
+export function getTouchAttribution(): TouchAttribution {
+  if (typeof window === 'undefined') return {}
+  const read = (key: string): StoredTouch | null => {
+    try {
+      const raw = window.localStorage.getItem(key)
+      return raw ? (JSON.parse(raw) as StoredTouch) : null
+    } catch {
+      return null
+    }
+  }
+  const first = read(FIRST_TOUCH_KEY)
+  const last = read(LAST_TOUCH_KEY)
+  const out: TouchAttribution = {}
+  if (first?.label) {
+    out.firstTouch = first.at ? `${first.label} · first seen ${first.at.slice(0, 10)}` : first.label
+  }
+  if (last?.label) out.lastTouch = last.label
+  return out
+}

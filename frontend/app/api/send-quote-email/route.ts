@@ -42,6 +42,8 @@ interface QuoteEmailData {
   wbraid?: string
   fbclid?: string
   utm?: LeadUtm
+  firstTouch?: string // first-touch channel (how they first found us)
+  lastTouch?: string // last-touch channel (what brought them back to convert)
   metaEventId?: string // shared with the browser Meta Pixel Lead for dedup
 }
 
@@ -590,6 +592,8 @@ San Francisco Bay Area`
       wbraid: data.wbraid,
       fbclid: data.fbclid,
       utm: data.utm,
+      firstTouch: data.firstTouch,
+      lastTouch: data.lastTouch,
       ip: clientIpFrom(request.headers),
       userAgent: request.headers.get('user-agent') || undefined,
     })
