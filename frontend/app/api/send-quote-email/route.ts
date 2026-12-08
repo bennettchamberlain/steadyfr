@@ -9,6 +9,7 @@ import {sendMetaLead} from '@/lib/metaCapi'
 export const runtime = 'nodejs'
 
 interface QuoteEmailData {
+  website?: string // honeypot — real users leave this empty; bots fill it
   name: string
   contact: string
   phone?: string
@@ -333,6 +334,14 @@ export async function POST(request: NextRequest) {
 
   try {
     const data: QuoteEmailData = await request.json()
+
+    // Honeypot: the hidden "website" field is invisible to real users, so any
+    // value means a bot. Drop it silently (no email, no Notion, no conversion),
+    // but answer 200 so the bot can't tell it was filtered.
+    if (typeof data.website === 'string' && data.website.trim()) {
+      console.warn('[send-quote-email] honeypot triggered — dropping submission as spam')
+      return NextResponse.json({ok: true})
+    }
 
     // Debug logging so we can trace email attempts in server logs
     console.log('[send-quote-email] Incoming request payload (redacted):', {

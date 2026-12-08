@@ -1,6 +1,6 @@
 'use client'
 
-import {useState, useEffect} from 'react'
+import {useState, useEffect, useRef} from 'react'
 import {
   trackGAEvent,
   trackGoogleAdsConversion,
@@ -198,6 +198,9 @@ const initial: State = {
 export default function ContactForm() {
   const [s, setS] = useState<State>(initial)
   const set = (patch: Partial<State>) => setS((prev) => ({...prev, ...patch}))
+  // Honeypot: a hidden field real users never fill. If it arrives with a value,
+  // the server treats the submission as a bot and drops it.
+  const hpRef = useRef<HTMLInputElement>(null)
 
   // Pull existing bookings from Notion so already-taken times are greyed out.
   useEffect(() => {
@@ -283,6 +286,7 @@ export default function ContactForm() {
       mode: s.mode, location: s.location, railType: s.railType, application: s.application, infill: s.infill,
       additional: s.additional, files,
       metaEventId,
+      website: hpRef.current?.value || '', // honeypot — real users leave this empty
       ...getAdClickIds(), // gclid / gbraid / wbraid for offline conversion tracking
       ...getTouchAttribution(), // first-touch vs last-touch channel
     }
@@ -680,6 +684,11 @@ export default function ContactForm() {
 
   return (
     <div className="bg-gray-900 border border-gray-800 rounded-2xl p-6 md:p-8">
+      {/* Honeypot — hidden from real users; bots fill it and get dropped server-side. */}
+      <div aria-hidden="true" style={{position: 'absolute', left: '-9999px', width: 1, height: 1, overflow: 'hidden'}}>
+        <label htmlFor="c_website">Website (leave this field empty)</label>
+        <input ref={hpRef} id="c_website" name="website" type="text" tabIndex={-1} autoComplete="off" defaultValue="" />
+      </div>
       <div className="flex items-center justify-between mb-2.5">
         <span className="font-mono text-xs tracking-wide text-gray-400">Step {idx + 1} of {seq.length}{seq.length === 2 ? ' +' : ''}</span>
       </div>
