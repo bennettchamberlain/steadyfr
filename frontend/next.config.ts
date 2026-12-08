@@ -10,6 +10,33 @@ const nextConfig: NextConfig = {
   },
   // Allow using nodemailer in server components / route handlers
   serverExternalPackages: ['nodemailer'],
+  // Security headers applied to every response. Deliberately NOT a full CSP yet
+  // (a script/style policy would need careful allowlisting of GA/Ads/Meta/Sanity
+  // and could silently break tracking — that's a separate, report-only rollout).
+  // These four are hardening with no effect on analytics or the pixel.
+  async headers() {
+    return [
+      {
+        source: '/:path*',
+        headers: [
+          // Stop MIME-sniffing: a file is only ever run as its declared type.
+          {key: 'X-Content-Type-Options', value: 'nosniff'},
+          // Don't leak full URLs to third parties on outbound clicks.
+          {key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin'},
+          // Turn off browser features the site doesn't use.
+          {
+            key: 'Permissions-Policy',
+            value: 'camera=(), microphone=(), geolocation=(), usb=(), payment=(), browsing-topics=()',
+          },
+          // Clickjacking protection that still lets the Sanity Studio frame the
+          // site for visual editing / Presentation. frame-ancestors only — no
+          // script/style restrictions — so analytics and the Meta pixel are
+          // unaffected. (X-Frame-Options can't allowlist a cross-origin editor.)
+          {key: 'Content-Security-Policy', value: "frame-ancestors 'self' https://*.sanity.studio"},
+        ],
+      },
+    ]
+  },
 }
 
 export default nextConfig
