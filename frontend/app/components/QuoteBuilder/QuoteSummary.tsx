@@ -1,6 +1,6 @@
 'use client'
 
-import React, {useState} from 'react'
+import React, {useState, useRef} from 'react'
 import jsPDF from 'jspdf'
 import html2canvas from 'html2canvas'
 import type {
@@ -55,6 +55,8 @@ export function QuoteSummary({
   const usesPickets =
     infill === 'pickets' || infill === 'twistedPickets' || infill === 'ornamentalPickets'
 
+  // Honeypot: hidden field real users never fill; a value means a bot (dropped server-side).
+  const hpRef = useRef<HTMLInputElement>(null)
   const [name, setName] = useState('')
   const [contact, setContact] = useState('')
   const [phone, setPhone] = useState('')
@@ -251,6 +253,7 @@ export function QuoteSummary({
         sections,
         diagramImage: diagramImage || '',
         metaEventId,
+        website: hpRef.current?.value || '', // honeypot — real users leave this empty
         ...getAdClickIds(), // gclid / gbraid / wbraid for offline conversion tracking
         ...getTouchAttribution(), // first-touch vs last-touch channel
       }
@@ -666,6 +669,11 @@ export function QuoteSummary({
 
   return (
     <div className="space-y-4">
+      {/* Honeypot — hidden from real users; bots fill it and get dropped server-side. */}
+      <div aria-hidden="true" style={{position: 'absolute', left: '-9999px', width: 1, height: 1, overflow: 'hidden'}}>
+        <label htmlFor="q_website">Website (leave this field empty)</label>
+        <input ref={hpRef} id="q_website" name="website" type="text" tabIndex={-1} autoComplete="off" defaultValue="" />
+      </div>
       <div>
         <h3 className="text-lg font-semibold text-white">5. Quote summary</h3>
         <p className="text-sm text-gray-400 mt-0">

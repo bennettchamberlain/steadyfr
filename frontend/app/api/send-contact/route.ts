@@ -39,6 +39,7 @@ interface ContactData {
   gclid?: string
   gbraid?: string
   wbraid?: string
+  website?: string // honeypot — real users leave this empty; bots fill it
   fbclid?: string
   utm?: LeadUtm
   firstTouch?: string // first-touch channel (how they first found us)
@@ -85,6 +86,14 @@ export async function POST(request: NextRequest) {
     data = await request.json()
   } catch {
     return NextResponse.json({error: 'Invalid request.'}, {status: 400})
+  }
+
+  // Honeypot: the hidden "website" field is invisible to real users, so any value
+  // means a bot. Drop it silently — no email, no Notion, no conversion — but
+  // answer 200 so the bot can't tell it was filtered.
+  if (typeof data.website === 'string' && data.website.trim()) {
+    console.warn('[send-contact] honeypot triggered — dropping submission as spam')
+    return NextResponse.json({ok: true})
   }
 
   if (!data.name?.trim() || !data.email?.trim() || !data.phone?.trim()) {
