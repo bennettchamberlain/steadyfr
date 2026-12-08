@@ -31,8 +31,10 @@
 // deterministic link, never a guess. Skipped with a warning if GA4 credentials
 // are missing.
 //
-// Script-owned columns are overwritten every run. Columns you edit by hand
-// (Creative, Verdict, Notes) are never touched after a row is created.
+// Script-owned columns are overwritten whenever their values change; rows whose
+// values are already current are skipped (no write), so "Last synced" is the
+// last date the sync changed that row. Columns you edit by hand (Creative,
+// Verdict, Notes) are never touched after a row is created.
 //
 // Safe by default: DRY RUN unless you pass --send. No npm dependencies.
 // Needs NOTION_TOKEN, META_ADS_READ_TOKEN, META_AD_ACCOUNT_ID and the
@@ -165,6 +167,33 @@ const num = (n) => ({number: n === null || n === undefined || Number.isNaN(n) ? 
 const select = (name) => ({select: name ? {name} : null})
 const date = (start, end) => ({date: start ? {start, end: end || null} : null})
 const relation = (ids) => ({relation: ids.map((id) => ({id}))})
+
+// Comparable value of a property, from either a Notion page (read) or a write
+// payload built with the helpers above. Unknown shapes and truncated relations
+// (Notion returns at most 25 related pages) never compare equal, so they are
+// always written.
+function propValue(p) {
+  if (!p) return undefined
+  if ('title' in p || 'rich_text' in p) {
+    return (p.title || p.rich_text || []).map((r) => r.plain_text ?? r.text?.content ?? '').join('')
+  }
+  if ('number' in p) return p.number ?? null
+  if ('select' in p) return p.select?.name ?? null
+  if ('date' in p) return p.date ? `${p.date.start}|${p.date.end ?? ''}` : null
+  if ('relation' in p) {
+    if (p.has_more) return Symbol('truncated')
+    return p.relation.map((r) => r.id.replace(/-/g, '')).sort().join(',')
+  }
+  return Symbol('unknown')
+}
+
+// True when every script-owned column already holds the value we'd write.
+// "Last synced" is ignored, so it now means "last changed by the sync".
+function unchanged(page, properties) {
+  return Object.entries(properties).every(
+    ([key, value]) => key === 'Last synced' || propValue(page.properties[key]) === propValue(value),
+  )
+}
 
 const money = {number: {format: 'dollar'}}
 const count = {number: {format: 'number'}}
@@ -788,11 +817,12 @@ async function main() {
   const existingAds = new Map()
   for (const p of await queryAll(ADS_DB_ID)) {
     const id = plainText(p.properties['Ad ID'])
-    if (id) existingAds.set(id, p.id)
+    if (id) existingAds.set(id, p)
   }
   const pageIdByKey = new Map()
   let created = 0
   let updated = 0
+  let same = 0
   for (const r of adRows) {
     const a = r.ad
     const properties = {
@@ -808,10 +838,14 @@ async function main() {
       'Leads (Notion)': relation(r.leadIds.slice(0, 100)),
       'Last synced': syncedOn,
     }
-    const existingId = existingAds.get(a.adId)
-    if (existingId) {
-      await notion('PATCH', `pages/${existingId}`, {properties})
-      pageIdByKey.set(a.key, existingId)
+    const existing = existingAds.get(a.adId)
+    if (existing) {
+      pageIdByKey.set(a.key, existing.id)
+      if (unchanged(existing, properties)) {
+        same++
+        continue
+      }
+      await notion('PATCH', `pages/${existing.id}`, {properties})
       updated++
     } else {
       const page = await notion('POST', 'pages', {
@@ -823,12 +857,13 @@ async function main() {
     }
     await sleep(350)
   }
-  console.log(`\nSteady - Ads: ${created} created, ${updated} updated`)
+  console.log(`\nSteady - Ads: ${created} created, ${updated} updated, ${same} unchanged`)
 
   const existingWeeks = new Map()
-  for (const p of await queryAll(weeksDbId)) existingWeeks.set(plainText(p.properties.Name), p.id)
+  for (const p of await queryAll(weeksDbId)) existingWeeks.set(plainText(p.properties.Name), p)
   created = 0
   updated = 0
+  same = 0
   for (const wk of weekKeys) {
     const w = weeks.get(wk)
     for (const p of ['Meta', 'Google', 'All']) {
@@ -847,9 +882,13 @@ async function main() {
         'Best ad': relation(best && pageIdByKey.has(best) ? [pageIdByKey.get(best)] : []),
         'Last synced': syncedOn,
       }
-      const existingId = existingWeeks.get(name)
-      if (existingId) {
-        await notion('PATCH', `pages/${existingId}`, {properties})
+      const existing = existingWeeks.get(name)
+      if (existing) {
+        if (unchanged(existing, properties)) {
+          same++
+          continue
+        }
+        await notion('PATCH', `pages/${existing.id}`, {properties})
         updated++
       } else {
         await notion('POST', 'pages', {parent: {database_id: weeksDbId}, properties})
@@ -858,15 +897,16 @@ async function main() {
       await sleep(350)
     }
   }
-  console.log(`${WEEKS_DB_TITLE}: ${created} created, ${updated} updated`)
+  console.log(`${WEEKS_DB_TITLE}: ${created} created, ${updated} updated, ${same} unchanged`)
 
   // Ad Audience: upsert by Name, only within the refreshed weeks.
   const existingAudience = new Map()
   for (const p of await queryAll(audienceId, {property: 'Week', date: {on_or_after: audienceSince}})) {
-    existingAudience.set(plainText(p.properties.Name), p.id)
+    existingAudience.set(plainText(p.properties.Name), p)
   }
   created = 0
   updated = 0
+  same = 0
   for (const r of audience) {
     const ad = metaAdByKey.get(`meta:${r.adId}`)
     const name = `${r.weekStart} · ${ad.name} · ${r.label}`
@@ -890,9 +930,13 @@ async function main() {
       'Cost per quote start': num(r.quoteStarts ? r.spend / r.quoteStarts : null),
       'Last synced': syncedOn,
     }
-    const existingId = existingAudience.get(name)
-    if (existingId) {
-      await notion('PATCH', `pages/${existingId}`, {properties})
+    const existing = existingAudience.get(name)
+    if (existing) {
+      if (unchanged(existing, properties)) {
+        same++
+        continue
+      }
+      await notion('PATCH', `pages/${existing.id}`, {properties})
       updated++
     } else {
       await notion('POST', 'pages', {parent: {database_id: audienceId}, properties})
@@ -900,7 +944,7 @@ async function main() {
     }
     await sleep(350)
   }
-  console.log(`${AUDIENCE_DB_TITLE}: ${created} created, ${updated} updated`)
+  console.log(`${AUDIENCE_DB_TITLE}: ${created} created, ${updated} updated, ${same} unchanged`)
 }
 
 main().catch((err) => fail(err.message))
