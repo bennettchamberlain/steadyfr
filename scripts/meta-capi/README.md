@@ -22,8 +22,8 @@ contact info and Meta click id we already store on each lead in Notion.
    deployed. The script reads it automatically. (`NOTION_TOKEN` is the same value
    as in the website's Vercel env.)
 3. Nothing to add in Notion — it reads the existing `Email`, `Phone`,
-   `Meta click ID`, `IP address`, `User agent`, `Sold at`, `Sold on`, and
-   `Lead Stage` columns.
+   `Meta click ID`, `IP address`, `User agent`, `Sold at`, `Sold on`, `Source`,
+   `Sent to Meta` (date) and `Lead Stage` columns.
 
 ## Each upload
 
@@ -51,7 +51,19 @@ contact info and Meta click id we already store on each lead in Notion.
 Each `Finished` lead becomes a `Purchase` event (value = `Sold at`), matched on:
 hashed **email** + hashed **phone** (SHA-256, normalized), the **`fbclid`** (as
 Meta's `fbc`), and the **IP** + **user agent**. `event_id` = the Notion page id,
-so re-sending the same lead de-dupes instead of double-counting.
+but Meta only de-dupes the same event_id within ~48 h — so the script also
+keeps its own record (below) and never re-sends a lead.
+
+## Which sales are sent (owner rules, 2026-12-14)
+
+- **Only Meta sales:** `Source` = `Meta ad`, or the row has a `Meta click ID`.
+  Organic, AI assistant, Google, referral and past-customer sales are skipped:
+  Meta would claim them as view-through conversions and inflate its ROAS.
+  `--all-sources` overrides this (not recommended).
+- **Never re-sent:** rows with a `Sent to Meta` date are skipped. After a real
+  `--send`, the script fills `Sent to Meta` with today's date on every sent row
+  (a `--test-event-code` send leaves it blank).
+- **No `Sold at` → skipped** (it would otherwise go as a $0 sale).
 
 ## Notes & caveats
 

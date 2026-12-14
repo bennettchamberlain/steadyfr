@@ -22,11 +22,22 @@
 //   node send-conversions.mjs --test-event-code TESTxxbnd --send   # test events
 //   node send-conversions.mjs --send               # real send
 //   node send-conversions.mjs --max-age-days 7     # only sales from the last 7 days
+//   node send-conversions.mjs --all-sources        # also non-Meta sales (not recommended)
 //
 // Meta rejects any event older than its upload window ("Event Timestamp Too
 // Old": 7 days by default, up to 90 with "Allow historical conversion uploads"
 // on), and ONE too-old event fails the whole batch. So sales older than
 // --max-age-days (default 90) are skipped and listed instead of sent.
+//
+// Owner rules (2026-12-14), enforced here:
+//   - Only Meta sales go to Meta: "Source" = "Meta ad" or a "Meta click ID" on
+//     the row. Other sales would be claimed by Meta as view-through conversions
+//     and inflate its ROAS. (--all-sources overrides; not recommended.)
+//   - Never re-send: rows with a "Sent to Meta" date are skipped (Meta only
+//     de-dupes the same event_id for ~48 h, so a re-send double-counts).
+//   - No "Sold at" → skipped (it would otherwise go as a $0 sale).
+//   - After a real --send (not a test send), each sent row gets "Sent to Meta"
+//     = today's date in Notion.
 
 import {createHash} from 'node:crypto'
 import {readFileSync} from 'node:fs'
@@ -68,6 +79,9 @@ const DEFAULTS = {
   valueProp: 'Sold at',
   dateProp: 'Sold on',
   fbclidProp: 'Meta click ID',
+  sourceProp: 'Source',
+  metaSource: 'Meta ad',
+  sentProp: 'Sent to Meta',
   ipProp: 'IP address',
   uaProp: 'User agent',
   currency: 'USD',
@@ -86,7 +100,7 @@ function parseArgs(argv) {
     const a = argv[i]
     if (!a.startsWith('--')) continue
     const key = a.slice(2)
-    if (key === 'send') args[key] = true
+    if (key === 'send' || key === 'all-sources') args[key] = true
     else args[key] = argv[++i]
   }
   return args
@@ -124,15 +138,19 @@ function extractFbclid(text) {
   return !text.includes('=') ? text.trim() : ''
 }
 
-async function fetchNotionLeads() {
+function notionHeaders() {
   const token = process.env.NOTION_TOKEN?.trim()
   if (!token) throw new Error('NOTION_TOKEN is not set in the environment.')
-  const dbId = process.env.NOTION_DATABASE_ID?.trim() || DEFAULT_DATABASE_ID
-  const headers = {
+  return {
     Authorization: `Bearer ${token}`,
     'Notion-Version': NOTION_VERSION,
     'Content-Type': 'application/json',
   }
+}
+
+async function fetchNotionLeads() {
+  const headers = notionHeaders()
+  const dbId = process.env.NOTION_DATABASE_ID?.trim() || DEFAULT_DATABASE_ID
   const pages = []
   let cursor
   do {
@@ -179,9 +197,20 @@ function buildEvents(pages, opts) {
       continue
     }
 
+    const sentOn = props[opts.sentProp]?.date?.start
+    if (sentOn) {
+      skipped.push(`"${name}": already sent to Meta on ${sentOn}`)
+      continue
+    }
+
     const email = props.Email?.email || ''
     const phone = props.Phone?.phone_number || ''
     const fbclid = extractFbclid(plainText(props[opts.fbclidProp]))
+    const source = props[opts.sourceProp]?.select?.name ?? ''
+    if (!opts.allSources && source !== opts.metaSource && !fbclid) {
+      skipped.push(`"${name}": Source "${source || 'blank'}", not a Meta ad sale`)
+      continue
+    }
     const em = hashEmail(email)
     const ph = hashPhone(phone)
     const fbc = buildFbc(fbclid, page)
@@ -191,7 +220,12 @@ function buildEvents(pages, opts) {
       skipped.push(`"${name}": no email / phone / fbclid to match on`)
       continue
     }
-    const value = Number(props[opts.valueProp]?.number)
+    const rawValue = props[opts.valueProp]?.number
+    if (rawValue === null || rawValue === undefined) {
+      skipped.push(`"${name}": no "${opts.valueProp}" yet`)
+      continue
+    }
+    const value = Number(rawValue)
     if (!Number.isFinite(value)) {
       skipped.push(`"${name}": invalid or missing value ("${opts.valueProp}")`)
       continue
@@ -257,6 +291,26 @@ async function sendToMeta(events, {testEventCode}) {
   return data
 }
 
+// Today's date in Pacific time (YYYY-MM-DD), for the "Sent to Meta" column.
+function todayPacific() {
+  return new Intl.DateTimeFormat('en-CA', {timeZone: 'America/Los_Angeles'}).format(new Date())
+}
+
+async function markSent(events, sentProp) {
+  const headers = notionHeaders()
+  const date = todayPacific()
+  const failed = []
+  for (const e of events) {
+    const resp = await fetch(`https://api.notion.com/v1/pages/${e.event_id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({properties: {[sentProp]: {date: {start: date}}}}),
+    })
+    if (!resp.ok) failed.push(e._name)
+  }
+  return {date, failed}
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2))
   const opts = {
@@ -265,6 +319,10 @@ async function main() {
     valueProp: args['value-prop'] || DEFAULTS.valueProp,
     dateProp: args['date-prop'] || DEFAULTS.dateProp,
     fbclidProp: args['fbclid-prop'] || DEFAULTS.fbclidProp,
+    sourceProp: args['source-prop'] || DEFAULTS.sourceProp,
+    metaSource: args['meta-source'] || DEFAULTS.metaSource,
+    sentProp: args['sent-prop'] || DEFAULTS.sentProp,
+    allSources: Boolean(args['all-sources']),
     ipProp: args['ip-prop'] || DEFAULTS.ipProp,
     uaProp: args['ua-prop'] || DEFAULTS.uaProp,
     currency: args.currency || DEFAULTS.currency,
@@ -308,6 +366,14 @@ async function main() {
     console.log(`\nSent. Meta received ${result.events_received ?? '?'} events. fbtrace_id: ${result.fbtrace_id || 'n/a'}`)
     if (args['test-event-code']) {
       console.log('Open Events Manager → Test Events to confirm they arrived.')
+      console.log(`Test send: "${opts.sentProp}" left blank, so the real send still goes.`)
+    } else {
+      const {date, failed} = await markSent(events, opts.sentProp)
+      console.log(`Marked "${opts.sentProp}" = ${date} on ${events.length - failed.length} row(s) in Notion.`)
+      if (failed.length) {
+        console.error(`Could not mark ${failed.length} row(s) — fill "${opts.sentProp}" by hand so they aren't re-sent: ${failed.join(', ')}`)
+        process.exitCode = 1
+      }
     }
   } catch (err) {
     console.error(`\nSend failed: ${err.message}`)
