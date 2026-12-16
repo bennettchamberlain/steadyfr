@@ -44,6 +44,15 @@ export async function POST(request: NextRequest) {
 
   const dryRun = process.env.DIALPAD_WEBHOOK_DRY_RUN === '1'
   try {
+    if (payload.state === 'recap_summary') {
+      // The recap payload shape isn't documented: log its shape (keys and types only, no content).
+      const recap = payload.recap_summary
+      console.log('dialpad-webhook: recap shape', {
+        keys: Object.keys(payload).sort(),
+        recapType: Array.isArray(recap) ? `array(${recap.length})` : typeof recap,
+        recapItemKeys: Array.isArray(recap) && recap[0] && typeof recap[0] === 'object' ? Object.keys(recap[0]) : undefined,
+      })
+    }
     const result = await handleCallEvent(payload as DialpadCallEvent, {dryRun})
     console.log('dialpad-webhook:', JSON.stringify({state: payload.state, ...result}))
     return NextResponse.json({ok: true, action: result.action})

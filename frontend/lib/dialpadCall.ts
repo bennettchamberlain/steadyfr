@@ -13,6 +13,7 @@ import {wallClock} from './notionLead'
  *     `Phone tap · …` row up to 15 min before the call becomes the lead; otherwise
  *     a `Caller (xxx) xxx-xxxx · call | voicemail | missed call` row is created.
  * Naming callers from transcripts stays with the morning sweep (needs AI).
+ * `recap_summary` events add Dialpad's Ai Recap to the row's Notes (no new rows).
  *
  * Only the call's first leg (no entry_point_call_id) logs or creates; later legs
  * and later states (voicemail_uploaded …) only upgrade a line that's already
@@ -106,6 +107,8 @@ export type DialpadCallEvent = {
   date_connected?: number | string | null
   date_ended?: number | string | null
   voicemail_link?: string | null
+  /** Dialpad Ai Recap of the call (sent with state `recap_summary`). Shape not documented: string or list. */
+  recap_summary?: unknown
 }
 
 type Outcome = 'missed' | 'short' | 'voicemail' | 'answered'
@@ -326,7 +329,58 @@ const nameSuffix = (outcome: Outcome) =>
 
 export type CallEventResult =
   | {action: 'ignored'; reason: string}
-  | {action: 'already-logged' | 'logged' | 'upgraded' | 'created' | 'linked-tap'; callId: string; row: string; dryRun: boolean}
+  | {
+      action: 'already-logged' | 'logged' | 'upgraded' | 'created' | 'linked-tap' | 'recap-added' | 'recap-exists'
+      callId: string
+      row: string
+      dryRun: boolean
+    }
+
+const MAX_RECAP = 700
+const NOTES_LIMIT = 1990
+
+/** Flatten the recap payload (string, list of strings, or objects with text/content/summary). */
+export function recapText(value: unknown): string {
+  if (typeof value === 'string') return value.trim()
+  if (Array.isArray(value)) return value.map(recapText).filter(Boolean).join(' ')
+  if (value && typeof value === 'object') {
+    const v = value as Record<string, unknown>
+    return recapText(v.content ?? v.text ?? v.summary ?? v.value ?? '')
+  }
+  return ''
+}
+
+/**
+ * `recap_summary` event: add Dialpad's Ai Recap to the Notes of the row that has
+ * this call (found by phone). Never creates a row or renames one; naming stays
+ * with the morning sweep. Idempotent per call (`#<call id>` in the note).
+ */
+async function handleRecap(event: DialpadCallEvent, dryRun: boolean): Promise<CallEventResult> {
+  const phone = e164(event.external_number)
+  if (!phone || OWN.has(phone)) return {action: 'ignored', reason: 'recap: no outside number'}
+  if (!event.call_id) return {action: 'ignored', reason: 'recap: no call_id'}
+  const callId = event.entry_point_call_id ? String(event.entry_point_call_id) : String(event.call_id)
+  let summary = recapText(event.recap_summary).replace(/\s+/g, ' ')
+  if (!summary) return {action: 'ignored', reason: 'recap: empty summary'}
+
+  const lead = await findLead(phone)
+  if (!lead) return {action: 'ignored', reason: 'recap: number on no row'}
+  const marker = `Dialpad recap #${callId}`
+  if (lead.notes.includes(marker) || lead.notes.includes(`Dialpad recap #${event.call_id}`)) {
+    return {action: 'recap-exists', callId, row: lead.name, dryRun}
+  }
+
+  const today = wallClock(new Date(), TIME_ZONE).slice(0, 10)
+  const prefix = `[webhook ${today}] ${marker}: `
+  const room = NOTES_LIMIT - lead.notes.length - 1 - prefix.length
+  if (room < 80) return {action: 'ignored', reason: 'recap: Notes is full'}
+  const limit = Math.min(MAX_RECAP, room)
+  if (summary.length > limit) summary = `${summary.slice(0, limit - 1).trimEnd()}…`
+  const notes = `${lead.notes ? `${lead.notes}\n` : ''}${prefix}${summary}`
+
+  if (!dryRun) await notion(`pages/${lead.id}`, 'PATCH', {properties: {Notes: richText(notes)}})
+  return {action: 'recap-added', callId, row: lead.name, dryRun}
+}
 
 /**
  * Apply one Dialpad call event to Notion. With `dryRun`, reads Notion but writes
@@ -336,6 +390,7 @@ export async function handleCallEvent(
   event: DialpadCallEvent,
   {dryRun = false}: {dryRun?: boolean} = {},
 ): Promise<CallEventResult> {
+  if (event.state === 'recap_summary') return handleRecap(event, dryRun)
   const call = summarizeCall(event)
   if ('ignore' in call) return {action: 'ignored', reason: call.ignore}
   const write = async (path: string, method: 'POST' | 'PATCH', body: unknown) => {
