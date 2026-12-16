@@ -94,7 +94,7 @@ function parseClock(label: string): string | null {
   return `${String(hour).padStart(2, '0')}:${minute}`
 }
 
-function wallClock(instant: Date, timeZone: string) {
+export function wallClock(instant: Date, timeZone: string) {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone,
     hourCycle: 'h23',
