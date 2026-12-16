@@ -1,0 +1,416 @@
+import {createHmac, timingSafeEqual} from 'node:crypto'
+import {wallClock} from './notionLead'
+
+/**
+ * Dialpad call events → "Steady - Offline Conversions" (Notion), live.
+ *
+ * Dialpad POSTs a call event to /api/dialpad-webhook on every subscribed call
+ * state. This does, per call, what the morning sweep's `dialpad-calls.mjs` does
+ * from the daily export, so both write the same lines and skip each other's work
+ * (a Call Log line ends in `#<call id>`, the id of the call's first leg):
+ *   - Known lead (phone matches a row): prepend a Call Log line.
+ *   - New number calling the Steady line (or an Ippei tracking number): a website
+ *     `Phone tap · …` row up to 15 min before the call becomes the lead; otherwise
+ *     a `Caller (xxx) xxx-xxxx · call | voicemail | missed call` row is created.
+ * Naming callers from transcripts stays with the morning sweep (needs AI).
+ *
+ * Only the call's first leg (no entry_point_call_id) logs or creates; later legs
+ * and later states (voicemail_uploaded …) only upgrade a line that's already
+ * there (missed → voicemail / answered). New rows are created only on `hangup`,
+ * so a call's several events can't create two rows.
+ */
+
+const NOTION_VERSION = '2022-06-28'
+const TIME_ZONE = 'America/Los_Angeles'
+const DATABASE_ID =
+  process.env.NOTION_DATABASE_ID?.trim() || '3f101274-8342-804a-b00a-d041a2867b1b'
+
+const STEADY_LINE = '+14153473270'
+/** Affiliate (Ippei) tracking numbers → Source "Affiliate Recommendation". */
+const IPPEI = ['+15103909618', '+19254386219']
+/** Our own numbers (Steady line, Superhot user line, Ippei, owner's cell) — never leads. */
+const OWN = new Set([STEADY_LINE, '+14158548563', ...IPPEI, '+19259486493'])
+const AUTO_NAME = /^Caller \(\d{3}\) \d{3}-\d{4} · (call|voicemail|missed call)$/
+const TAP_LINK_MIN = 15
+const TAP_LOOK_MIN = 45
+const MAX_LOG = 1900
+
+/** States that mean a call (or its voicemail) is finished. Others are ignored. */
+const HANDLED_STATES = new Set(['hangup', 'missed', 'voicemail', 'voicemail_uploaded'])
+
+// ---------------------------------------------------------------------------
+// Signature (HS256 JWT signed with the webhook's shared secret)
+// ---------------------------------------------------------------------------
+
+function base64UrlDecode(part: string): Buffer {
+  return Buffer.from(part.replace(/-/g, '+').replace(/_/g, '/'), 'base64')
+}
+
+/**
+ * Verify an HS256 JWT with `secret` and return its payload, or null if the
+ * token is malformed, uses another algorithm, has a bad signature or is expired.
+ */
+export function verifyDialpadJwt(token: string, secret: string): Record<string, unknown> | null {
+  const parts = token.trim().split('.')
+  if (parts.length !== 3 || !secret) return null
+  const [headerPart, payloadPart, signaturePart] = parts
+  let header: {alg?: string}
+  try {
+    header = JSON.parse(base64UrlDecode(headerPart).toString('utf8'))
+  } catch {
+    return null
+  }
+  if (header.alg !== 'HS256') return null
+
+  const expected = createHmac('sha256', secret).update(`${headerPart}.${payloadPart}`).digest()
+  const given = base64UrlDecode(signaturePart)
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null
+
+  let payload: Record<string, unknown>
+  try {
+    payload = JSON.parse(base64UrlDecode(payloadPart).toString('utf8'))
+  } catch {
+    return null
+  }
+  if (typeof payload.exp === 'number' && payload.exp * 1000 < Date.now()) return null
+  return payload
+}
+
+/** Pull the JWT out of a webhook body: a bare token, or a JSON string holding one. */
+export function extractJwt(body: string): string | null {
+  let text = body.trim()
+  if (text.startsWith('"')) {
+    try {
+      text = String(JSON.parse(text))
+    } catch {
+      return null
+    }
+  }
+  return /^[\w-]+\.[\w-]+\.[\w-]+$/.test(text) ? text : null
+}
+
+// ---------------------------------------------------------------------------
+// Call event → call summary
+// ---------------------------------------------------------------------------
+
+export type DialpadCallEvent = {
+  call_id?: string | number
+  entry_point_call_id?: string | number | null
+  state?: string
+  direction?: string
+  external_number?: string
+  internal_number?: string
+  contact?: {name?: string; phone?: string} | null
+  target?: {name?: string; phone?: string} | null
+  date_started?: number | string | null
+  date_connected?: number | string | null
+  date_ended?: number | string | null
+  voicemail_link?: string | null
+}
+
+type Outcome = 'missed' | 'short' | 'voicemail' | 'answered'
+const OUTCOME_RANK: Record<Outcome, number> = {missed: 0, short: 1, voicemail: 2, answered: 3}
+
+type CallSummary = {
+  callId: string
+  isFirstLeg: boolean
+  state: string
+  phone: string
+  direction: 'inbound' | 'outbound'
+  startMs: number
+  talkSec: number
+  outcome: Outcome
+  outcomeText: string
+  toUs: boolean
+  ippei: boolean
+  callerId: string
+  line: string
+}
+
+export function e164(raw: unknown): string | null {
+  let digits = String(raw ?? '').replace(/\D/g, '')
+  if (digits.length === 11 && digits[0] === '1') digits = digits.slice(1)
+  return digits.length === 10 ? `+1${digits}` : null
+}
+
+const pretty = (phone: string) => `(${phone.slice(2, 5)}) ${phone.slice(5, 8)}-${phone.slice(8)}`
+
+function fmtDur(seconds: number) {
+  const minutes = Math.floor(seconds / 60)
+  const rest = Math.round(seconds % 60)
+  return minutes ? `${minutes}m ${rest}s` : `${rest}s`
+}
+
+function toMs(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null
+  const n = Number(value)
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+/** "2026-12-16 1:05 PM" in Pacific time — same format as the sweep script. */
+function stamp(ms: number) {
+  const wall = wallClock(new Date(ms), TIME_ZONE)
+  const [date, time] = wall.split('T')
+  let hour = Number(time.slice(0, 2))
+  const meridiem = hour >= 12 ? 'PM' : 'AM'
+  hour = hour % 12 || 12
+  return `${date} ${hour}:${time.slice(3, 5)} ${meridiem}`
+}
+
+function outcomeText(outcome: Outcome, direction: string, talkSec: number) {
+  if (outcome === 'voicemail') return 'voicemail'
+  if (outcome === 'missed') return direction === 'outbound' ? 'no answer' : 'missed'
+  return `${direction === 'outbound' ? 'connected' : 'answered'} ${fmtDur(talkSec)}`
+}
+
+/** Summarise one event, or explain why it's ignored. */
+export function summarizeCall(event: DialpadCallEvent): CallSummary | {ignore: string} {
+  const state = String(event.state ?? '')
+  if (!HANDLED_STATES.has(state)) return {ignore: `state ${state || '(none)'}`}
+  if (!event.call_id) return {ignore: 'no call_id'}
+  const phone = e164(event.external_number)
+  if (!phone) return {ignore: 'no outside number'}
+  if (OWN.has(phone)) return {ignore: 'own number'}
+  const startMs = toMs(event.date_started)
+  if (!startMs) return {ignore: 'no date_started'}
+
+  const entry = event.entry_point_call_id ? String(event.entry_point_call_id) : ''
+  const callId = entry || String(event.call_id)
+  const isFirstLeg = !entry || entry === String(event.call_id)
+  const direction = event.direction === 'outbound' ? 'outbound' : 'inbound'
+  const connected = toMs(event.date_connected)
+  const ended = toMs(event.date_ended)
+  const talkSec = connected && ended && ended > connected ? (ended - connected) / 1000 : 0
+  const voicemail = state.startsWith('voicemail') || Boolean(event.voicemail_link)
+  const outcome: Outcome = voicemail ? 'voicemail' : connected ? (talkSec >= 60 ? 'answered' : 'short') : 'missed'
+  const internal = e164(event.internal_number)
+  const targetName = event.target?.name ?? ''
+  const contactName = event.contact?.name?.trim() ?? ''
+  const callerId =
+    contactName && !/Steady Fence|Superhot/i.test(contactName) && !e164(contactName) ? contactName : ''
+  const text = outcomeText(outcome, direction, talkSec)
+
+  return {
+    callId,
+    isFirstLeg,
+    state,
+    phone,
+    direction,
+    startMs,
+    talkSec,
+    outcome,
+    outcomeText: text,
+    toUs:
+      direction === 'inbound' &&
+      ((internal !== null && (internal === STEADY_LINE || IPPEI.includes(internal))) ||
+        targetName === 'Steady Fence & Railing'),
+    ippei: internal !== null && IPPEI.includes(internal),
+    callerId,
+    line: `${stamp(startMs)} · ${direction} · ${text} · #${callId}`,
+  }
+}
+
+/** Rank of the outcome written in an existing Call Log line (for upgrades). */
+function lineRank(line: string): number {
+  if (/· voicemail ·/.test(line)) return OUTCOME_RANK.voicemail
+  const talk = /· (?:answered|connected) (?:(\d+)m )?\d+s ·/.exec(line)
+  if (talk) return Number(talk[1] ?? 0) >= 1 ? OUTCOME_RANK.answered : OUTCOME_RANK.short
+  return OUTCOME_RANK.missed
+}
+
+// ---------------------------------------------------------------------------
+// Notion
+// ---------------------------------------------------------------------------
+
+type NotionPage = {id: string; url?: string; properties: Record<string, any>} // eslint-disable-line @typescript-eslint/no-explicit-any
+
+async function notion<T>(path: string, method: 'GET' | 'POST' | 'PATCH', body?: unknown): Promise<T> {
+  const token = process.env.NOTION_TOKEN?.trim()
+  if (!token) throw new Error('NOTION_TOKEN is not set')
+  const response = await fetch(`https://api.notion.com/v1/${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Notion-Version': NOTION_VERSION,
+      'Content-Type': 'application/json',
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const text = await response.text()
+  if (!response.ok) throw new Error(`Notion ${method} ${path}: ${response.status} ${text.slice(0, 200)}`)
+  return JSON.parse(text) as T
+}
+
+const plain = (value: {rich_text?: {plain_text: string}[]; title?: {plain_text: string}[]} | undefined) =>
+  (value?.rich_text ?? value?.title ?? []).map((t) => t.plain_text).join('')
+const richText = (s: string) => ({rich_text: [{text: {content: s.slice(0, 1990)}}]})
+const title = (s: string) => ({title: [{text: {content: s.slice(0, 200)}}]})
+
+type Lead = {id: string; url: string; name: string; stage: string; notes: string; log: string}
+
+function toLead(page: NotionPage): Lead {
+  return {
+    id: page.id,
+    url: page.url ?? '',
+    name: plain(page.properties.Name),
+    stage: page.properties['Lead Stage']?.status?.name ?? '',
+    notes: plain(page.properties.Notes),
+    log: plain(page.properties['Call Log']),
+  }
+}
+
+/** Oldest row whose Phone matches in any of the formats used in the database. */
+async function findLead(phone: string): Promise<Lead | null> {
+  const d = phone.slice(2)
+  const result = await notion<{results: NotionPage[]}>(`databases/${DATABASE_ID}/query`, 'POST', {
+    page_size: 5,
+    sorts: [{timestamp: 'created_time', direction: 'ascending'}],
+    filter: {
+      or: [
+        {property: 'Phone', phone_number: {equals: phone}},
+        {property: 'Phone', phone_number: {contains: d}},
+        {property: 'Phone', phone_number: {contains: `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}`}},
+        {property: 'Phone', phone_number: {contains: `${d.slice(0, 3)}-${d.slice(3, 6)}-${d.slice(6)}`}},
+      ],
+    },
+  })
+  return result.results[0] ? toLead(result.results[0]) : null
+}
+
+/** Pacific offset in ms at an instant (e.g. -8h). */
+function pacificOffsetMs(instantMs: number) {
+  return Date.parse(`${wallClock(new Date(instantMs), TIME_ZONE)}Z`) - instantMs
+}
+
+/** A Notion date start → ms. Starts without an offset are Pacific wall clock (tap rows). */
+function notionDateMs(start: string): number {
+  if (/[zZ]|[+-]\d\d:\d\d$/.test(start)) return Date.parse(start)
+  const asUtc = Date.parse(`${start.slice(0, 19)}Z`)
+  return asUtc - pacificOffsetMs(asUtc)
+}
+
+/** Closest `Phone tap · …` row from 45 min before to 2 min after the call. */
+async function findTap(call: CallSummary) {
+  const result = await notion<{results: NotionPage[]}>(`databases/${DATABASE_ID}/query`, 'POST', {
+    page_size: 10,
+    filter: {
+      and: [
+        {property: 'Name', title: {starts_with: 'Phone tap'}},
+        {property: 'Date', date: {on_or_after: new Date(call.startMs - TAP_LOOK_MIN * 60e3).toISOString()}},
+        {property: 'Date', date: {on_or_before: new Date(call.startMs + 2 * 60e3).toISOString()}},
+      ],
+    },
+  })
+  const taps = result.results
+    .map((page) => {
+      const start: string = page.properties.Date?.date?.start ?? ''
+      return {...toLead(page), minBefore: start ? (call.startMs - notionDateMs(start)) / 60e3 : NaN}
+    })
+    .filter((tap) => Number.isFinite(tap.minBefore) && tap.minBefore >= -2)
+    .sort((a, b) => Math.abs(a.minBefore) - Math.abs(b.minBefore))
+  return taps[0] ?? null
+}
+
+function prependLog(log: string, line: string) {
+  let s = log ? `${line}\n${log}` : line
+  if (s.length > MAX_LOG) s = s.slice(0, MAX_LOG).replace(/\n[^\n]*$/, '')
+  return s
+}
+
+const nameSuffix = (outcome: Outcome) =>
+  outcome === 'answered' ? 'call' : outcome === 'voicemail' ? 'voicemail' : 'missed call'
+
+// ---------------------------------------------------------------------------
+// Event handling
+// ---------------------------------------------------------------------------
+
+export type CallEventResult =
+  | {action: 'ignored'; reason: string}
+  | {action: 'already-logged' | 'logged' | 'upgraded' | 'created' | 'linked-tap'; callId: string; row: string; dryRun: boolean}
+
+/**
+ * Apply one Dialpad call event to Notion. With `dryRun`, reads Notion but writes
+ * nothing (the result says what would happen).
+ */
+export async function handleCallEvent(
+  event: DialpadCallEvent,
+  {dryRun = false}: {dryRun?: boolean} = {},
+): Promise<CallEventResult> {
+  const call = summarizeCall(event)
+  if ('ignore' in call) return {action: 'ignored', reason: call.ignore}
+  const write = async (path: string, method: 'POST' | 'PATCH', body: unknown) => {
+    if (!dryRun) await notion(path, method, body)
+  }
+  const today = wallClock(new Date(), TIME_ZONE).slice(0, 10)
+  const lead = await findLead(call.phone)
+
+  if (lead) {
+    const lines = lead.log ? lead.log.split('\n') : []
+    const index = lines.findIndex((l) => l.trimEnd().endsWith(`#${call.callId}`))
+    if (index >= 0) {
+      // Already logged (by an earlier event or the sweep): upgrade only if this event knows more.
+      if (OUTCOME_RANK[call.outcome] <= lineRank(lines[index])) {
+        return {action: 'already-logged', callId: call.callId, row: lead.name, dryRun}
+      }
+      lines[index] = call.line
+      const properties: Record<string, unknown> = {'Call Log': richText(lines.join('\n'))}
+      const auto = AUTO_NAME.exec(lead.name)
+      if (auto && auto[1] !== nameSuffix(call.outcome)) {
+        properties.Name = title(lead.name.replace(/· [^·]+$/, `· ${nameSuffix(call.outcome)}`))
+      }
+      if (call.outcome === 'answered' && lead.stage === 'Not Contacted') {
+        properties['Lead Stage'] = {status: {name: 'Contacted'}}
+      }
+      await write(`pages/${lead.id}`, 'PATCH', {properties})
+      return {action: 'upgraded', callId: call.callId, row: lead.name, dryRun}
+    }
+    if (!call.isFirstLeg) return {action: 'ignored', reason: 'later leg of a call not logged yet'}
+    await write(`pages/${lead.id}`, 'PATCH', {properties: {'Call Log': richText(prependLog(lead.log, call.line))}})
+    return {action: 'logged', callId: call.callId, row: lead.name, dryRun}
+  }
+
+  if (!call.toUs) return {action: 'ignored', reason: `${call.direction} call from a number on no row`}
+  if (!call.isFirstLeg || call.state !== 'hangup') {
+    return {action: 'ignored', reason: 'new caller: rows are created on the first leg’s hangup only'}
+  }
+
+  const name = `Caller ${pretty(call.phone)} · ${nameSuffix(call.outcome)}`
+  const stage = call.outcome === 'answered' ? 'Contacted' : 'Not Contacted'
+  const tap = await findTap(call)
+  const linked = tap !== null && tap.minBefore <= TAP_LINK_MIN
+  const tapNote = linked
+    ? ` Linked to website ${tap.name} (${Math.round(tap.minBefore)} min before the call; Source and ad click kept from the tap).`
+    : tap
+      ? ` Possible website tap: ${tap.name} (${Math.round(tap.minBefore)} min before; too far to link).`
+      : ''
+  const sourceNote = call.ippei ? ' Called an Ippei tracking number → Affiliate Recommendation.' : ''
+  const callerNote = call.callerId ? ` Caller ID: "${call.callerId}".` : ''
+  const note = `[webhook ${today}] ${linked ? 'Phone tap matched to' : 'Row created from'} a Dialpad call (${call.outcomeText}).${tapNote}${sourceNote}${callerNote}`
+
+  if (linked && tap) {
+    await write(`pages/${tap.id}`, 'PATCH', {
+      properties: {
+        Name: title(name),
+        Phone: {phone_number: call.phone},
+        'Lead Stage': {status: {name: stage}},
+        'Call Log': richText(call.line),
+        Notes: richText(`${tap.notes ? `${tap.notes}\n` : ''}${note}`),
+      },
+    })
+    return {action: 'linked-tap', callId: call.callId, row: `${tap.name} → ${name}`, dryRun}
+  }
+
+  await write('pages', 'POST', {
+    parent: {database_id: DATABASE_ID},
+    properties: {
+      Name: title(name),
+      Phone: {phone_number: call.phone},
+      Date: {date: {start: wallClock(new Date(call.startMs), TIME_ZONE), time_zone: TIME_ZONE}},
+      'Lead Stage': {status: {name: stage}},
+      Source: {select: {name: call.ippei ? 'Affiliate Recommendation' : 'Organic / Unknown'}},
+      'Call Log': richText(call.line),
+      Notes: richText(note),
+    },
+  })
+  return {action: 'created', callId: call.callId, row: name, dryRun}
+}
