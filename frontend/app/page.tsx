@@ -1,7 +1,7 @@
-import Link from 'next/link'
 import GalleryGrid from '@/app/components/GalleryGrid'
 import {QuoteBuilder} from '@/app/components/QuoteBuilder/QuoteBuilder'
 import {TrackedLink} from '@/app/components/TrackedLink'
+import WebsiteSchema from '@/app/components/WebsiteSchema'
 import {featuredGalleryProjectsQuery} from '@/sanity/lib/queries'
 import {sanityFetch} from '@/sanity/lib/live'
 import YelpLinkTracker from '@/app/components/YelpLinkTracker'
@@ -39,6 +39,7 @@ export default async function HomePage() {
 
   return (
     <>
+      <WebsiteSchema />
       <YelpLinkTracker />
       {/* Hero Section */}
       {/* Change backgroundColor to any hex (#0a0a0a) or rgb (rgb(10, 10, 10)) value, or use gradient */}
