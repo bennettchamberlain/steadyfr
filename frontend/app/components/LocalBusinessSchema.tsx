@@ -1,32 +1,31 @@
-'use client'
-
-import Script from 'next/script'
-
+/**
+ * Server-rendered LocalBusiness JSON-LD for Steady Fence & Railing.
+ * Must stay a server component (no 'use client', no next/script) so the
+ * markup appears in the initial HTML for crawlers.
+ *
+ * Only include facts visible on the live site. Do not add street address,
+ * hours, ratings, or sameAs profiles unless they are published and verifiable.
+ */
 export default function LocalBusinessSchema() {
   const schema = {
     '@context': 'https://schema.org',
     '@type': 'HomeAndConstructionBusiness',
-    '@id': 'https://steadyfnr.com',
+    '@id': 'https://www.steadyfnr.com',
     name: 'Steady Fence & Railing',
     alternateName: 'steadyfnr.com',
-    url: 'https://steadyfnr.com',
-    logo: 'https://steadyfnr.com/icons/logo.png',
-    image: 'https://steadyfnr.com/icons/logo.png',
+    url: 'https://www.steadyfnr.com',
+    logo: 'https://www.steadyfnr.com/icons/logo.png',
+    image: 'https://www.steadyfnr.com/icons/logo.png',
     description:
       'Professional fence and railing installation services in the San Francisco Bay Area. Specializing in stair railings, deck rails, guardrails, and custom metalwork with the shortest lead time in the region.',
-    telephone: '+1-XXX-XXX-XXXX', // TODO: Add actual phone number
-    email: 'info@steadyfnr.com', // TODO: Add actual email
+    telephone: '+1-415-347-3270',
+    email: 'sales@steadyfnr.com',
     priceRange: '$$',
     address: {
       '@type': 'PostalAddress',
       addressLocality: 'San Francisco',
       addressRegion: 'CA',
       addressCountry: 'US',
-    },
-    geo: {
-      '@type': 'GeoCoordinates',
-      latitude: 37.7749,
-      longitude: -122.4194,
     },
     areaServed: [
       {
@@ -59,31 +58,6 @@ export default function LocalBusinessSchema() {
         name: 'California',
       },
     ],
-    openingHoursSpecification: [
-      {
-        '@type': 'OpeningHoursSpecification',
-        dayOfWeek: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'],
-        opens: '08:00',
-        closes: '18:00',
-      },
-      {
-        '@type': 'OpeningHoursSpecification',
-        dayOfWeek: 'Saturday',
-        opens: '09:00',
-        closes: '15:00',
-      },
-    ],
-    sameAs: [
-      // TODO: Add social media profiles
-      // 'https://www.facebook.com/steadyfnr',
-      // 'https://www.instagram.com/steadyfnr',
-      // 'https://www.yelp.com/biz/steady-fence-and-railing',
-    ],
-    aggregateRating: {
-      '@type': 'AggregateRating',
-      ratingValue: '5.0',
-      reviewCount: '1',
-    },
     hasOfferCatalog: {
       '@type': 'OfferCatalog',
       name: 'Railing and Fence Services',
@@ -129,8 +103,7 @@ export default function LocalBusinessSchema() {
   }
 
   return (
-    <Script
-      id="local-business-schema"
+    <script
       type="application/ld+json"
       dangerouslySetInnerHTML={{__html: JSON.stringify(schema)}}
     />
