@@ -120,8 +120,13 @@ function parseDate(input) {
   return Number.isNaN(date.getTime()) ? null : date
 }
 
+// Neutralize CSV formula injection: a cell beginning with = + - @ (or a leading
+// tab/CR) can execute as a formula if the file is opened in Excel/Sheets. Prefix
+// those with a single quote. (All columns here are gclid/ids/time/number/UA — none
+// legitimately start with those characters.)
 function csvField(value) {
-  const s = String(value ?? '')
+  let s = String(value ?? '')
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 

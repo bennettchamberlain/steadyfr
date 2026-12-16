@@ -34,8 +34,12 @@ export const link = defineType({
       type: 'url',
       hidden: ({parent}) => parent?.linkType !== 'href',
       validation: (Rule) =>
-        // Custom validation to ensure URL is provided if the link type is 'href'
-        Rule.custom((value, context) => {
+        // Restrict to safe schemes (no javascript:/data: etc.) and ensure a URL is
+        // provided when the link type is 'href'. NOTE: Studio validation is a
+        // data-quality aid only — it runs client-side and can be bypassed by a
+        // direct dataset write, so the real guard is safeHref() in the frontend
+        // linkResolver. This just keeps editors from saving unsafe links.
+        Rule.uri({scheme: ['http', 'https', 'mailto', 'tel']}).custom((value, context) => {
           const parent = context.parent as Link
           if (parent?.linkType === 'href' && !value) {
             return 'URL is required when Link Type is URL'

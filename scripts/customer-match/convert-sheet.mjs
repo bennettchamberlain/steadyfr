@@ -71,8 +71,13 @@ function splitName(name) {
   if (parts.length === 1) return {first: parts[0], last: ''}
   return {first: parts[0], last: parts.slice(1).join(' ')}
 }
-function csvField(value) {
-  const s = String(value ?? '')
+// Neutralize CSV formula injection: a cell beginning with = + - @ (or a leading
+// tab/CR) can execute as a formula if the file is opened in Excel/Sheets. Prefix
+// those with a single quote. Phone numbers are exempt — Google Ads Customer Match
+// needs the leading "+" (E.164) intact.
+function csvField(value, {isPhone = false} = {}) {
+  let s = String(value ?? '')
+  if (!isPhone && /^[=+\-@\t\r]/.test(s)) s = `'${s}`
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 
@@ -134,7 +139,11 @@ function main() {
   }
 
   const header = ['Email', 'Phone Number', 'First Name', 'Last Name', 'Country', 'Zip']
-  const lines = [header.map(csvField).join(','), ...out.map((r) => r.map(csvField).join(','))]
+  // Column index 1 is the phone number (E.164, keeps its leading "+").
+  const lines = [
+    header.map((h) => csvField(h)).join(','),
+    ...out.map((r) => r.map((cell, i) => csvField(cell, {isPhone: i === 1})).join(',')),
+  ]
   writeFileSync(outPath, lines.join('\n') + '\n')
 
   console.log(`Wrote ${out.length} member${out.length === 1 ? '' : 's'} → ${outPath}`)
