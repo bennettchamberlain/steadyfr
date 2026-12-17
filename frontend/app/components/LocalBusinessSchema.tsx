@@ -4,7 +4,8 @@
  * markup appears in the initial HTML for crawlers.
  *
  * Only include facts visible on the live site. Do not add street address,
- * hours, ratings, or sameAs profiles unless they are published and verifiable.
+ * ratings, or sameAs profiles unless they are published and verifiable.
+ * Hours are 24/7 per the owner (Dec 2026).
  */
 export default function LocalBusinessSchema() {
   const schema = {
@@ -27,6 +28,16 @@ export default function LocalBusinessSchema() {
       addressRegion: 'CA',
       addressCountry: 'US',
     },
+    openingHoursSpecification: [
+      {
+        '@type': 'OpeningHoursSpecification',
+        dayOfWeek: [
+          'https://schema.org/Monday','https://schema.org/Tuesday','https://schema.org/Wednesday','https://schema.org/Thursday','https://schema.org/Friday','https://schema.org/Saturday','https://schema.org/Sunday',
+        ],
+        opens: '00:00',
+        closes: '23:59',
+      },
+    ],
     areaServed: [
       {
         '@type': 'City',
