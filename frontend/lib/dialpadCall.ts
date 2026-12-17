@@ -338,6 +338,8 @@ export type CallEventResult =
 
 const MAX_RECAP = 700
 const NOTES_LIMIT = 1990
+/** Dialpad sends this stock text instead of a recap for short calls and voicemails. */
+const RECAP_PLACEHOLDER = /summaries are (currently )?not generated for short calls/i
 
 /** Flatten the recap payload (string, list of strings, or objects with text/content/summary). */
 export function recapText(value: unknown): string {
@@ -362,6 +364,7 @@ async function handleRecap(event: DialpadCallEvent, dryRun: boolean): Promise<Ca
   const callId = event.entry_point_call_id ? String(event.entry_point_call_id) : String(event.call_id)
   let summary = recapText(event.recap_summary).replace(/\s+/g, ' ')
   if (!summary) return {action: 'ignored', reason: 'recap: empty summary'}
+  if (RECAP_PLACEHOLDER.test(summary)) return {action: 'ignored', reason: 'recap: placeholder (short call or voicemail)'}
 
   const lead = await findLead(phone)
   if (!lead) return {action: 'ignored', reason: 'recap: number on no row'}
