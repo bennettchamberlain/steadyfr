@@ -180,7 +180,7 @@ export default async function HomePage() {
               See what our customers are saying about our work
             </p>
             <a
-              href="https://www.yelp.com/biz/sturdy-fence-and-railing-san-francisco"
+              href="https://www.yelp.com/biz/steady-fence-and-railing-san-francisco"
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center justify-center px-8 py-4 bg-red-600 text-white font-semibold rounded-md hover:bg-red-700 transition-colors"

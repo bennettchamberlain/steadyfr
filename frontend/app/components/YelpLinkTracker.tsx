@@ -12,7 +12,7 @@ export default function YelpLinkTracker() {
       trackGAEvent('external_link_click', {
         event_category: 'social',
         event_label: 'yelp_reviews_click',
-        link_url: 'https://www.yelp.com/biz/sturdy-fence-and-railing-san-francisco',
+        link_url: 'https://www.yelp.com/biz/steady-fence-and-railing-san-francisco',
       })
       trackMetaEvent('ViewContent', {
         content_name: 'Yelp Reviews Click',
