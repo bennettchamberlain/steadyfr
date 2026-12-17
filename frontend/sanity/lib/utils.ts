@@ -27,6 +27,20 @@ export function resolveOpenGraphImage(
   return {url, alt: (image as {alt?: string})?.alt || '', width, height}
 }
 
+// CMS content is untrusted input: an editor (or a direct dataset write) could set
+// a link href to `javascript:…`, `data:…`, etc., which would execute as script when
+// clicked. Only allow safe schemes and site-relative/anchor links; everything else
+// resolves to null (rendered as plain, non-clickable text).
+function safeHref(href: string | null | undefined): string | null {
+  const s = href?.trim()
+  if (!s) return null
+  // Site-relative paths and in-page anchors are always safe.
+  if (s.startsWith('/') || s.startsWith('#')) return s
+  // Protocol-relative (//host) is treated as https; explicit schemes are allowlisted.
+  if (s.startsWith('//')) return s
+  return /^(https?:|mailto:|tel:)/i.test(s) ? s : null
+}
+
 // Depending on the type of link, we need to fetch the corresponding page, post, or URL.  Otherwise return null.
 export function linkResolver(link: Link | DereferencedLink | undefined) {
   if (!link) return null
@@ -38,7 +52,7 @@ export function linkResolver(link: Link | DereferencedLink | undefined) {
 
   switch (link.linkType) {
     case 'href':
-      return link.href || null
+      return safeHref(link.href)
     case 'page':
       if (link?.page && typeof link.page === 'string') {
         return `/${link.page}`

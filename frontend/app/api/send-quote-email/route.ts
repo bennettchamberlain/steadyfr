@@ -70,8 +70,9 @@ const transporter =
         // Enable TLS
         requireTLS: true,
         tls: {
-          // Do not fail on invalid certs
-          rejectUnauthorized: false,
+          // Verify the SMTP server's TLS certificate so the connection can't be
+          // silently MITM'd (Brevo presents a valid cert).
+          rejectUnauthorized: true,
         },
       })
     : null

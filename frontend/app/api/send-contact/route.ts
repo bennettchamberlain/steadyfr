@@ -59,7 +59,9 @@ const transporter =
         secure: false,
         auth: {user: BREVO_SMTP_USER, pass: BREVO_SMTP_PASS},
         requireTLS: true,
-        tls: {rejectUnauthorized: false},
+        // Verify the SMTP server's TLS certificate so the connection can't be
+        // silently MITM'd (Brevo presents a valid cert).
+        tls: {rejectUnauthorized: true},
       })
     : null
 
