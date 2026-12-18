@@ -2,7 +2,7 @@ import Link from 'next/link'
 
 export const metadata = {
   alternates: {canonical: '/privacy'},
-  title: 'Privacy Policy | Steady Fence & Railing',
+  title: 'Privacy Policy',
   description:
     'How Steady Fence & Railing (a DBA of Superhot Fabrication LLC) collects, uses, and shares your information, including cookies, analytics, and advertising.',
 }

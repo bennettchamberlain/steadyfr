@@ -6,7 +6,7 @@ import {allGalleryProjectsQuery} from '@/sanity/lib/queries'
 import {sanityFetch} from '@/sanity/lib/live'
 
 export const metadata = {
-  title: 'Gallery | Steady Fence & Railing',
+  title: 'Railing & Fence Project Gallery',
   description:
     'Browse our portfolio of railing projects throughout the San Francisco Bay Area. Stair railings, deck rails, guardrails, gates, and custom metalwork.',
   // Canonicalize all filtered views (/gallery?filter=...) to the single gallery

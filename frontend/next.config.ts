@@ -10,6 +10,24 @@ const nextConfig: NextConfig = {
   },
   // Allow using nodemailer in server components / route handlers
   serverExternalPackages: ['nodemailer'],
+  // Permanent redirects for gallery project pages that were removed from Sanity
+  // but still receive traffic (including prior google/cpc landings). No clear
+  // successor slug exists in git history or the current dataset, so both go to
+  // the gallery index. Do not add catch-alls — unknown paths must 404.
+  async redirects() {
+    return [
+      {
+        source: '/gallery/san-francisco-custom-victorian-baluster-handrail',
+        destination: '/gallery',
+        permanent: true,
+      },
+      {
+        source: '/gallery/san-francisco-custom-railing',
+        destination: '/gallery',
+        permanent: true,
+      },
+    ]
+  },
   // Security headers applied to every response. Deliberately NOT a full CSP yet
   // (a script/style policy would need careful allowlisting of GA/Ads/Meta/Sanity
   // and could silently break tracking — that's a separate, report-only rollout).

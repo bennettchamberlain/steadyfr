@@ -10,7 +10,7 @@ import {urlForImage} from '@/sanity/lib/utils'
 
 export const metadata = {
   alternates: {canonical: '/services'},
-  title: 'Services & Guides | Steady Fence & Railing',
+  title: 'Railing & Fence Services',
   description:
     'Railing services plus in-depth guides on railing types, infill and materials, and code — handrails, guardrails, cable rail, balusters, and custom work in the San Francisco Bay Area.',
 }

@@ -8,7 +8,12 @@ import YelpLinkTracker from '@/app/components/YelpLinkTracker'
 
 export const metadata = {
   alternates: {canonical: '/'},
-  title: 'Steady Fence & Railing | San Francisco Bay Area Railing & Fence Installation',
+  // Absolute: homepage title is brand-first and must not get the root
+  // `title.template` suffix ("%s | Steady Fence & Railing"), which would
+  // double-brand the document title.
+  title: {
+    absolute: 'Steady Fence & Railing | San Francisco Bay Area Railing & Fence Installation',
+  },
   description:
     'Get a quote in a minute and a railing in a week. The shortest lead time in the San Francisco Bay Area. Quality railing installations including stair railings, deck rails, guardrails, and custom metalwork. Serving San Francisco, Oakland, San Jose, Berkeley, and Palo Alto.',
   keywords: [
@@ -28,7 +33,7 @@ export const metadata = {
       'Get a quote in a minute and a railing in a week. The shortest lead time in the San Francisco Bay Area.',
     type: 'website',
     locale: 'en_US',
-    url: 'https://steadyfnr.com',
+    url: 'https://www.steadyfnr.com',
   },
 }
 
