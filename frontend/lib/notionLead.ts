@@ -10,7 +10,13 @@ const DATABASE_ID =
 export type LeadForm = 'Quote (form)' | 'Call (form)' | 'Shop visit (form)' | 'Website tap'
 
 /** Where the lead found us → "Source" column (derived from click ids / UTMs). */
-export type LeadSource = 'Google ad' | 'Meta ad' | 'Organic social media' | 'AI assistant' | 'Organic / Unknown'
+export type LeadSource =
+  | 'Google ad'
+  | 'Meta ad'
+  | 'Organic social media'
+  | 'AI assistant'
+  | 'Google Business Profile'
+  | 'Organic / Unknown'
 
 export type WebsiteLead = {
   name: string
@@ -203,6 +209,8 @@ function composeSourceCampaign(utm?: LeadUtm): string {
 
 const SOCIAL_SOURCE = /^(fb|ig|facebook|instagram|meta|threads|an|msg)$/i
 const AI_SOURCE = /copilot|chatgpt|openai|perplexity|gemini|claude/i
+// Our Google Business Profile Website link is tagged utm_source=gbp (2026-12-17).
+const GBP_SOURCE = /^(gbp|gmb|google_business_profile)$/i
 
 /**
  * Best guess at where the visitor found us, from the attribution captured on
@@ -224,6 +232,7 @@ export function deriveLeadSource(a: {
   if (/google|bing/i.test(source) && paid) return 'Google ad'
   if (SOCIAL_SOURCE.test(source)) return paid ? 'Meta ad' : 'Organic social media'
   if (AI_SOURCE.test(source)) return 'AI assistant'
+  if (GBP_SOURCE.test(source)) return 'Google Business Profile'
   if (a.fbclid?.trim()) return 'Organic social media'
   return 'Organic / Unknown'
 }

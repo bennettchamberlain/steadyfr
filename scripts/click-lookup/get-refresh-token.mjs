@@ -13,7 +13,9 @@
 // scripts/meta-capi/.env.local (the client secret from "+ Add secret").
 //
 // Usage:
-//   node scripts/click-lookup/get-refresh-token.mjs
+//   node scripts/click-lookup/get-refresh-token.mjs          # Google Ads → GOOGLE_ADS_REFRESH_TOKEN
+//   node scripts/click-lookup/get-refresh-token.mjs --gsc    # Search Console (read-only) → GSC_REFRESH_TOKEN
+//   (--gsc needs the "Google Search Console API" enabled on the same Cloud project.)
 //
 // Note: if your OAuth consent screen is still in "Testing" mode, Google expires
 // the refresh token after ~7 days — just re-run this to get a fresh one, or
@@ -51,8 +53,15 @@ function fail(msg) {
   process.exit(1)
 }
 
-// Write (or replace) GOOGLE_ADS_REFRESH_TOKEN in the .env.local without touching
-// anything else. If the key is present (even blank), replace its line in place.
+// Which token to mint: Google Ads (default) or Search Console (--gsc, read-only).
+const GSC = process.argv.includes('--gsc')
+const TOKEN_KEY = GSC ? 'GSC_REFRESH_TOKEN' : 'GOOGLE_ADS_REFRESH_TOKEN'
+const SCOPE = GSC
+  ? 'https://www.googleapis.com/auth/webmasters.readonly'
+  : 'https://www.googleapis.com/auth/adwords'
+
+// Write (or replace) the token key in the .env.local without touching anything
+// else. If the key is present (even blank), replace its line in place.
 function saveRefreshToken(path, token) {
   let text
   try {
@@ -60,9 +69,10 @@ function saveRefreshToken(path, token) {
   } catch {
     fail(`could not read ${path} to save the token`)
   }
-  const line = `GOOGLE_ADS_REFRESH_TOKEN=${token}`
-  if (/^GOOGLE_ADS_REFRESH_TOKEN=.*$/m.test(text)) {
-    text = text.replace(/^GOOGLE_ADS_REFRESH_TOKEN=.*$/m, line)
+  const line = `${TOKEN_KEY}=${token}`
+  const re = new RegExp(`^${TOKEN_KEY}=.*$`, 'm')
+  if (re.test(text)) {
+    text = text.replace(re, line)
   } else {
     text = text.replace(/\n*$/, '\n') + line + '\n'
   }
@@ -90,8 +100,6 @@ async function main() {
         'Get it from Cloud Console → Credentials → your Desktop client → "+ Add secret" (shown once).',
     )
   }
-
-  const SCOPE = 'https://www.googleapis.com/auth/adwords'
 
   // Start a loopback server on an ephemeral port, then use it as the redirect.
   const code = await new Promise((resolve, reject) => {
@@ -165,8 +173,12 @@ async function main() {
   }
 
   saveRefreshToken(ENV_PATH, data.refresh_token)
-  console.log('\n✓ Refresh token saved to scripts/meta-capi/.env.local')
-  console.log('  You can now run the gclid lookup.\n')
+  console.log(`\n✓ ${TOKEN_KEY} saved to scripts/meta-capi/.env.local`)
+  console.log(
+    GSC
+      ? '  You can now run scripts/search-console/match-organic.mjs.\n'
+      : '  You can now run the gclid lookup.\n',
+  )
 }
 
 main().catch((e) => fail(e?.message || String(e)))
