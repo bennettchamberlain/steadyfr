@@ -132,7 +132,7 @@ export type TouchAttribution = {
   lastTouch?: string
 }
 
-type StoredTouch = {label: string; at: string}
+type StoredTouch = {label: string; at: string; page?: string}
 
 /** Classify the current landing into a channel label, or null for internal navigation. */
 function classifyCurrentTouch(): string | null {
@@ -209,11 +209,20 @@ export function captureTouch(): void {
   const label = classifyCurrentTouch()
   if (!label) return
   const now = new Date().toISOString()
+  // Landing page path (no query string) — lets us match organic leads to the
+  // Search Console queries that sent clicks to that page that day.
+  const page = window.location.pathname || '/'
   try {
     if (!window.localStorage.getItem(FIRST_TOUCH_KEY)) {
-      window.localStorage.setItem(FIRST_TOUCH_KEY, JSON.stringify({label, at: now} satisfies StoredTouch))
+      window.localStorage.setItem(
+        FIRST_TOUCH_KEY,
+        JSON.stringify({label, at: now, page} satisfies StoredTouch),
+      )
     }
-    window.localStorage.setItem(LAST_TOUCH_KEY, JSON.stringify({label, at: now} satisfies StoredTouch))
+    window.localStorage.setItem(
+      LAST_TOUCH_KEY,
+      JSON.stringify({label, at: now, page} satisfies StoredTouch),
+    )
   } catch {
     // Storage blocked — online attribution still works.
   }
@@ -233,9 +242,12 @@ export function getTouchAttribution(): TouchAttribution {
   const first = read(FIRST_TOUCH_KEY)
   const last = read(LAST_TOUCH_KEY)
   const out: TouchAttribution = {}
-  if (first?.label) {
-    out.firstTouch = first.at ? `${first.label} · first seen ${first.at.slice(0, 10)}` : first.label
-  }
-  if (last?.label) out.lastTouch = last.label
+  // "<channel> · landed <path> · <date>". Older stored touches have no page.
+  const describe = (t: StoredTouch, datePrefix: string) =>
+    [t.label, t.page && `landed ${t.page}`, t.at && `${datePrefix}${t.at.slice(0, 10)}`]
+      .filter(Boolean)
+      .join(' · ')
+  if (first?.label) out.firstTouch = describe(first, 'first seen ')
+  if (last?.label) out.lastTouch = describe(last, 'seen ')
   return out
 }
