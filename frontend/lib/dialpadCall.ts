@@ -14,6 +14,8 @@ import {wallClock} from './notionLead'
  *     a `Caller (xxx) xxx-xxxx · call | voicemail | missed call` row is created.
  * Naming callers from transcripts stays with the morning sweep (needs AI).
  * `recap_summary` events add Dialpad's Ai Recap to the row's Notes (no new rows).
+ * Missed calls and voicemails to us add a "Call back …" task to the Notion
+ * "Daily Tasks (automated)" list (one per number per day; see addCallbackTask).
  *
  * Only the call's first leg (no entry_point_call_id) logs or creates; later legs
  * and later states (voicemail_uploaded …) only upgrade a line that's already
@@ -23,8 +25,12 @@ import {wallClock} from './notionLead'
 
 const NOTION_VERSION = '2022-06-28'
 const TIME_ZONE = 'America/Los_Angeles'
-const DATABASE_ID =
-  process.env.NOTION_DATABASE_ID?.trim() || '3f101274-8342-804a-b00a-d041a2867b1b'
+const DATABASE_ID = process.env.NOTION_DATABASE_ID?.trim() || '3f101274-8342-804a-b00a-d041a2867b1b'
+
+const TASKS_DATABASE_ID =
+  process.env.DAILY_TASKS_DATABASE_ID?.trim() || '41001274-8342-80f9-b4c4-e3b639f85f93'
+/** Lead stages that never get a callback task. */
+const NO_CALLBACK_STAGES = new Set(['Spam / Invalid', 'Dead'])
 
 const STEADY_LINE = '+14153473270'
 /** Affiliate (Ippei) tracking numbers → Source "Affiliate Recommendation". */
@@ -185,12 +191,20 @@ export function summarizeCall(event: DialpadCallEvent): CallSummary | {ignore: s
   const ended = toMs(event.date_ended)
   const talkSec = connected && ended && ended > connected ? (ended - connected) / 1000 : 0
   const voicemail = state.startsWith('voicemail') || Boolean(event.voicemail_link)
-  const outcome: Outcome = voicemail ? 'voicemail' : connected ? (talkSec >= 60 ? 'answered' : 'short') : 'missed'
+  const outcome: Outcome = voicemail
+    ? 'voicemail'
+    : connected
+      ? talkSec >= 60
+        ? 'answered'
+        : 'short'
+      : 'missed'
   const internal = e164(event.internal_number)
   const targetName = event.target?.name ?? ''
   const contactName = event.contact?.name?.trim() ?? ''
   const callerId =
-    contactName && !/Steady Fence|Superhot/i.test(contactName) && !e164(contactName) ? contactName : ''
+    contactName && !/Steady Fence|Superhot/i.test(contactName) && !e164(contactName)
+      ? contactName
+      : ''
   const text = outcomeText(outcome, direction, talkSec)
 
   return {
@@ -227,25 +241,31 @@ function lineRank(line: string): number {
 
 type NotionPage = {id: string; url?: string; properties: Record<string, any>} // eslint-disable-line @typescript-eslint/no-explicit-any
 
-async function notion<T>(path: string, method: 'GET' | 'POST' | 'PATCH', body?: unknown): Promise<T> {
+async function notion<T>(
+  path: string,
+  method: 'GET' | 'POST' | 'PATCH',
+  body?: unknown,
+): Promise<T> {
   const token = process.env.NOTION_TOKEN?.trim()
   if (!token) throw new Error('NOTION_TOKEN is not set')
   const response = await fetch(`https://api.notion.com/v1/${path}`, {
     method,
     headers: {
-      Authorization: `Bearer ${token}`,
+      'Authorization': `Bearer ${token}`,
       'Notion-Version': NOTION_VERSION,
       'Content-Type': 'application/json',
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   const text = await response.text()
-  if (!response.ok) throw new Error(`Notion ${method} ${path}: ${response.status} ${text.slice(0, 200)}`)
+  if (!response.ok)
+    throw new Error(`Notion ${method} ${path}: ${response.status} ${text.slice(0, 200)}`)
   return JSON.parse(text) as T
 }
 
-const plain = (value: {rich_text?: {plain_text: string}[]; title?: {plain_text: string}[]} | undefined) =>
-  (value?.rich_text ?? value?.title ?? []).map((t) => t.plain_text).join('')
+const plain = (
+  value: {rich_text?: {plain_text: string}[]; title?: {plain_text: string}[]} | undefined,
+) => (value?.rich_text ?? value?.title ?? []).map((t) => t.plain_text).join('')
 const richText = (s: string) => ({rich_text: [{text: {content: s.slice(0, 1990)}}]})
 const title = (s: string) => ({title: [{text: {content: s.slice(0, 200)}}]})
 
@@ -272,8 +292,14 @@ async function findLead(phone: string): Promise<Lead | null> {
       or: [
         {property: 'Phone', phone_number: {equals: phone}},
         {property: 'Phone', phone_number: {contains: d}},
-        {property: 'Phone', phone_number: {contains: `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}`}},
-        {property: 'Phone', phone_number: {contains: `${d.slice(0, 3)}-${d.slice(3, 6)}-${d.slice(6)}`}},
+        {
+          property: 'Phone',
+          phone_number: {contains: `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}`},
+        },
+        {
+          property: 'Phone',
+          phone_number: {contains: `${d.slice(0, 3)}-${d.slice(3, 6)}-${d.slice(6)}`},
+        },
       ],
     },
   })
@@ -299,7 +325,10 @@ async function findTap(call: CallSummary) {
     filter: {
       and: [
         {property: 'Name', title: {starts_with: 'Phone tap'}},
-        {property: 'Date', date: {on_or_after: new Date(call.startMs - TAP_LOOK_MIN * 60e3).toISOString()}},
+        {
+          property: 'Date',
+          date: {on_or_after: new Date(call.startMs - TAP_LOOK_MIN * 60e3).toISOString()},
+        },
         {property: 'Date', date: {on_or_before: new Date(call.startMs + 2 * 60e3).toISOString()}},
       ],
     },
@@ -330,10 +359,18 @@ const nameSuffix = (outcome: Outcome) =>
 export type CallEventResult =
   | {action: 'ignored'; reason: string}
   | {
-      action: 'already-logged' | 'logged' | 'upgraded' | 'created' | 'linked-tap' | 'recap-added' | 'recap-exists'
+      action:
+        | 'already-logged'
+        | 'logged'
+        | 'upgraded'
+        | 'created'
+        | 'linked-tap'
+        | 'recap-added'
+        | 'recap-exists'
       callId: string
       row: string
       dryRun: boolean
+      task?: string
     }
 
 const MAX_RECAP = 700
@@ -361,10 +398,13 @@ async function handleRecap(event: DialpadCallEvent, dryRun: boolean): Promise<Ca
   const phone = e164(event.external_number)
   if (!phone || OWN.has(phone)) return {action: 'ignored', reason: 'recap: no outside number'}
   if (!event.call_id) return {action: 'ignored', reason: 'recap: no call_id'}
-  const callId = event.entry_point_call_id ? String(event.entry_point_call_id) : String(event.call_id)
+  const callId = event.entry_point_call_id
+    ? String(event.entry_point_call_id)
+    : String(event.call_id)
   let summary = recapText(event.recap_summary).replace(/\s+/g, ' ')
   if (!summary) return {action: 'ignored', reason: 'recap: empty summary'}
-  if (RECAP_PLACEHOLDER.test(summary)) return {action: 'ignored', reason: 'recap: placeholder (short call or voicemail)'}
+  if (RECAP_PLACEHOLDER.test(summary))
+    return {action: 'ignored', reason: 'recap: placeholder (short call or voicemail)'}
 
   const lead = await findLead(phone)
   if (!lead) return {action: 'ignored', reason: 'recap: number on no row'}
@@ -396,6 +436,28 @@ export async function handleCallEvent(
   if (event.state === 'recap_summary') return handleRecap(event, dryRun)
   const call = summarizeCall(event)
   if ('ignore' in call) return {action: 'ignored', reason: call.ignore}
+  const {result, lead} = await logCall(call, dryRun)
+  if (result.action === 'ignored' || result.action === 'already-logged') return result
+  // The call is logged; a task failure must not fail the webhook (Dialpad would retry the event).
+  try {
+    const task = await addCallbackTask(call, lead, event.voicemail_link ?? '', dryRun)
+    return task ? {...result, task} : result
+  } catch (err) {
+    return {
+      ...result,
+      task: `failed: ${err instanceof Error ? err.message.slice(0, 160) : String(err)}`,
+    }
+  }
+}
+
+/** The lead a call was logged on, as the callback task needs it. */
+type TaskLead = {id: string; name: string; stage: string; fromTap: boolean} | null
+
+async function logCall(
+  call: CallSummary,
+  dryRun: boolean,
+): Promise<{result: CallEventResult; lead: TaskLead}> {
+  const done = (result: CallEventResult, lead: TaskLead = null) => ({result, lead})
   const write = async (path: string, method: 'POST' | 'PATCH', body: unknown) => {
     if (!dryRun) await notion(path, method, body)
   }
@@ -403,12 +465,13 @@ export async function handleCallEvent(
   const lead = await findLead(call.phone)
 
   if (lead) {
+    const leadRef = {id: lead.id, name: lead.name, stage: lead.stage, fromTap: false}
     const lines = lead.log ? lead.log.split('\n') : []
     const index = lines.findIndex((l) => l.trimEnd().endsWith(`#${call.callId}`))
     if (index >= 0) {
       // Already logged (by an earlier event or the sweep): upgrade only if this event knows more.
       if (OUTCOME_RANK[call.outcome] <= lineRank(lines[index])) {
-        return {action: 'already-logged', callId: call.callId, row: lead.name, dryRun}
+        return done({action: 'already-logged', callId: call.callId, row: lead.name, dryRun})
       }
       lines[index] = call.line
       const properties: Record<string, unknown> = {'Call Log': richText(lines.join('\n'))}
@@ -420,16 +483,26 @@ export async function handleCallEvent(
         properties['Lead Stage'] = {status: {name: 'Contacted'}}
       }
       await write(`pages/${lead.id}`, 'PATCH', {properties})
-      return {action: 'upgraded', callId: call.callId, row: lead.name, dryRun}
+      return done(
+        {action: 'upgraded', callId: call.callId, row: lead.name, dryRun},
+        {...leadRef, stage: properties['Lead Stage'] ? 'Contacted' : lead.stage},
+      )
     }
-    if (!call.isFirstLeg) return {action: 'ignored', reason: 'later leg of a call not logged yet'}
-    await write(`pages/${lead.id}`, 'PATCH', {properties: {'Call Log': richText(prependLog(lead.log, call.line))}})
-    return {action: 'logged', callId: call.callId, row: lead.name, dryRun}
+    if (!call.isFirstLeg)
+      return done({action: 'ignored', reason: 'later leg of a call not logged yet'})
+    await write(`pages/${lead.id}`, 'PATCH', {
+      properties: {'Call Log': richText(prependLog(lead.log, call.line))},
+    })
+    return done({action: 'logged', callId: call.callId, row: lead.name, dryRun}, leadRef)
   }
 
-  if (!call.toUs) return {action: 'ignored', reason: `${call.direction} call from a number on no row`}
+  if (!call.toUs)
+    return done({action: 'ignored', reason: `${call.direction} call from a number on no row`})
   if (!call.isFirstLeg || call.state !== 'hangup') {
-    return {action: 'ignored', reason: 'new caller: rows are created on the first leg’s hangup only'}
+    return done({
+      action: 'ignored',
+      reason: 'new caller: rows are created on the first leg’s hangup only',
+    })
   }
 
   const name = `Caller ${pretty(call.phone)} · ${nameSuffix(call.outcome)}`
@@ -441,34 +514,130 @@ export async function handleCallEvent(
     : tap
       ? ` Possible website tap: ${tap.name} (${Math.round(tap.minBefore)} min before; too far to link).`
       : ''
-  const sourceNote = call.ippei ? ' Called an Ippei tracking number → Affiliate Recommendation.' : ''
+  const sourceNote = call.ippei
+    ? ' Called an Ippei tracking number → Affiliate Recommendation.'
+    : ''
   const callerNote = call.callerId ? ` Caller ID: "${call.callerId}".` : ''
   const note = `[webhook ${today}] ${linked ? 'Phone tap matched to' : 'Row created from'} a Dialpad call (${call.outcomeText}).${tapNote}${sourceNote}${callerNote}`
 
   if (linked && tap) {
     await write(`pages/${tap.id}`, 'PATCH', {
       properties: {
-        Name: title(name),
-        Phone: {phone_number: call.phone},
+        'Name': title(name),
+        'Phone': {phone_number: call.phone},
         'Lead Stage': {status: {name: stage}},
         'Call Log': richText(call.line),
-        Notes: richText(`${tap.notes ? `${tap.notes}\n` : ''}${note}`),
+        'Notes': richText(`${tap.notes ? `${tap.notes}\n` : ''}${note}`),
       },
     })
-    return {action: 'linked-tap', callId: call.callId, row: `${tap.name} → ${name}`, dryRun}
+    return done(
+      {action: 'linked-tap', callId: call.callId, row: `${tap.name} → ${name}`, dryRun},
+      {id: tap.id, name, stage, fromTap: true},
+    )
   }
 
-  await write('pages', 'POST', {
-    parent: {database_id: DATABASE_ID},
-    properties: {
-      Name: title(name),
-      Phone: {phone_number: call.phone},
-      Date: {date: {start: wallClock(new Date(call.startMs), TIME_ZONE), time_zone: TIME_ZONE}},
-      'Lead Stage': {status: {name: stage}},
-      Source: {select: {name: call.ippei ? 'Affiliate Recommendation' : 'Organic / Unknown'}},
-      'Call Log': richText(call.line),
-      Notes: richText(note),
+  const created = dryRun
+    ? null
+    : await notion<NotionPage>('pages', 'POST', {
+        parent: {database_id: DATABASE_ID},
+        properties: {
+          'Name': title(name),
+          'Phone': {phone_number: call.phone},
+          'Date': {
+            date: {start: wallClock(new Date(call.startMs), TIME_ZONE), time_zone: TIME_ZONE},
+          },
+          'Lead Stage': {status: {name: stage}},
+          'Source': {select: {name: call.ippei ? 'Affiliate Recommendation' : 'Organic / Unknown'}},
+          'Call Log': richText(call.line),
+          'Notes': richText(note),
+        },
+      })
+  return done(
+    {action: 'created', callId: call.callId, row: name, dryRun},
+    {id: created?.id ?? '', name, stage, fromTap: false},
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Callback task (Notion "Daily Tasks (automated)")
+// ---------------------------------------------------------------------------
+
+/**
+ * Missed call or voicemail to us → a "Call back …" task, same columns and key
+ * format as the morning sweep's `daily-tasks.mjs` (`callback:<10 digits>:<date>`),
+ * so the two never duplicate. One task per number per day: a second missed call
+ * or the voicemail refreshes it. Skipped when the row is Spam / Invalid or Dead,
+ * and for a brand-new number that left no voicemail and wasn't a website tap
+ * (no context; the no-context rule makes those spam). Never reopens a task the
+ * owner set Done / Dismissed.
+ */
+async function addCallbackTask(
+  call: CallSummary,
+  lead: TaskLead,
+  voicemailLink: string,
+  dryRun: boolean,
+): Promise<string | null> {
+  if (call.direction !== 'inbound' || !call.toUs) return null
+  if (call.outcome !== 'missed' && call.outcome !== 'voicemail') return null
+  if (!lead || NO_CALLBACK_STAGES.has(lead.stage)) return null
+  const autoNamed = AUTO_NAME.test(lead.name)
+  if (autoNamed && call.outcome === 'missed' && !lead.fromTap) return null
+
+  const [date, time, meridiem] = stamp(call.startMs).split(' ')
+  const key = `callback:${call.phone.slice(2)}:${date}`
+  const what = call.outcome === 'voicemail' ? 'voicemail' : 'missed call'
+  const who = autoNamed
+    ? `${pretty(call.phone)}${call.callerId ? ` (${call.callerId})` : ''}`
+    : lead.name.split(' — ')[0]
+  const name = `Call back ${who} ${autoNamed ? '' : `${pretty(call.phone)} `}— ${what} ${time} ${meridiem}`
+  const today = wallClock(new Date(), TIME_ZONE).slice(0, 10)
+  const line = `[webhook ${today}] ${call.outcome === 'voicemail' ? 'Voicemail' : 'Missed call'} ${date} ${time} ${meridiem} (#${call.callId}).`
+
+  const found = await notion<{results: NotionPage[]}>(
+    `databases/${TASKS_DATABASE_ID}/query`,
+    'POST',
+    {
+      page_size: 1,
+      filter: {property: 'Key', rich_text: {equals: key}},
     },
-  })
-  return {action: 'created', callId: call.callId, row: name, dryRun}
+  )
+  const existing = found.results[0]
+  if (existing) {
+    const status = existing.properties.Status?.select?.name ?? ''
+    if (status === 'Done' || status === 'Dismissed') return `left alone (${status})`
+    const details = plain(existing.properties.Details)
+    if (details.includes(line.slice(line.indexOf('] ') + 2))) return 'already on the task'
+    if (!dryRun) {
+      await notion(`pages/${existing.id}`, 'PATCH', {
+        properties: {
+          ...(call.outcome === 'voicemail' ? {Name: title(name)} : {}),
+          'Details': richText(`${details}\n${line}`),
+          'Last seen': {date: {start: today}},
+          ...(voicemailLink ? {Link: {url: voicemailLink}} : {}),
+        },
+      })
+    }
+    return 'refreshed'
+  }
+
+  if (!dryRun) {
+    await notion('pages', 'POST', {
+      parent: {database_id: TASKS_DATABASE_ID},
+      properties: {
+        'Name': title(name.replace(/\s+/g, ' ')),
+        'Key': richText(key),
+        'Status': {select: {name: 'To do'}},
+        'Type': {select: {name: 'Callback'}},
+        'Priority': {select: {name: 'High'}},
+        'Who': richText(autoNamed ? `Caller ${pretty(call.phone)}` : lead.name),
+        'Details': richText(line),
+        ...(voicemailLink ? {Link: {url: voicemailLink}} : {}),
+        'First seen': {date: {start: date}},
+        'Last seen': {date: {start: today}},
+        'Source': {select: {name: 'Dialpad webhook'}},
+        ...(lead.id ? {Lead: {relation: [{id: lead.id}]}} : {}),
+      },
+    })
+  }
+  return 'created'
 }
