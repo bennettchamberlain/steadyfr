@@ -7,6 +7,7 @@ import ArticleCTA from '@/app/components/ArticleCTA'
 import Avatar from '@/app/components/Avatar'
 import {MorePosts} from '@/app/components/Posts'
 import PortableText from '@/app/components/PortableText'
+import RelatedProjects from '@/app/components/RelatedProjects'
 import Image from '@/app/components/SanityImage'
 import {sanityFetch} from '@/sanity/lib/live'
 import {postPagesSlugs, postQuery} from '@/sanity/lib/queries'
@@ -112,6 +113,7 @@ export default async function PostPage(props: Props) {
                 />
               )}
               <ArticleCTA className="mt-14" />
+              {await RelatedProjects({postSlug: params.slug})}
               {post.worksCited?.length ? (
                 <section className="max-w-2xl mt-10 border-t border-gray-800 pt-6">
                   <h2 className="mb-3 font-mono text-xs uppercase tracking-wider text-gray-500">
